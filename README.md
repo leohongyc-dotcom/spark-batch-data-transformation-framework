@@ -25,6 +25,7 @@
 - **插件化 Transformer SPI**：统一 `resolve_inputs` / `transform` 接口；内置 filter、select、cast、rename、drop_columns、with_column、deduplicate、join、aggregate、repartition、limit；支持 Python entry point 发现第三方插件。
 - **数据质量与隔离**：`not_null / unique / range / accepted_values / expression / row_count` 规则；error 级问题行进入 quarantine，阻断 sink 写入，warn 级只记录；一次聚合 action 收集所有规则指标。
 - **运行指标与血缘事件**：记录每一步耗时、输入输出、质量指标，输出 `runs/<run_id>.json` 和 `lineage/<run_id>.jsonl`。
+- **数据画像与数据故事导出**：`stf export-story` 可输出 `spark-story.json`，包含源表/结果表画像、逐步骤行数与 Schema 变化、质量校验与隔离区演练、benchmark 对照，供前端直接渲染交互式数据实验台。
 - **REST API**：FastAPI 提供健康检查、插件列表、配置校验、提交运行、查询运行结果；可选 `X-API-Key` 和路径白名单。
 - **工程化**：pytest + 本地 PySpark 单测、GitHub Actions CI、Dockerfile / Docker Compose、可重复 benchmark 脚本。
 - **可解释的性能实测**：仓库自带 `benchmark/benchmark_skew.py`，在合成银行数据上对比 Join 策略和聚合倾斜处理（结果见下方）。
@@ -86,6 +87,10 @@ pytest -q
 
 # 5. 启动本地 REST API（默认只监听 127.0.0.1:8000）
 stf serve --host 127.0.0.1 --port 8000
+
+# 6. 导出数据故事快照（供作品集数据实验台加载）
+stf export-story configs\bank_txn_summary.yaml --output spark-story.json `
+  --benchmark benchmark\results\benchmark.json --samples 3 --top-values 8
 ```
 
 Windows 下如果已经配置了 PySpark 环境（`JAVA_HOME`、`HADOOP_HOME`、`PYSPARK_PYTHON`），也可以直接使用已有虚拟环境，只需把项目 `src` 加入 `PYTHONPATH`：
@@ -214,6 +219,15 @@ class MaskPhoneTransformer(Transformer):
 - `fail_on_error: true`（默认）时，若 error 规则失败：先写 quarantine，再抛 `DataQualityError`，**不写 sink**；`fail_on_error: false` 时写 clean 行到 sink 并保留 metrics。
 - `row_count` 规则检查总行数上下限。
 
+## 数据画像与数据故事
+
+框架除了服务生产任务，也可以把一次真实运行“讲清楚”：
+
+- `profile_dataframe()`：对每个源表和 sink 输出计算行数、Schema、空值率、近似 distinct、数值 min/max/mean/分位数/直方图、低中基数 Top 取值和样例行；`rows_to_records()` 在样例中保留 `null` 字段，方便排查隔离区问题行。
+- `RunResult.sources` 与 `StepRunMetric`：当 `spark.collect_step_stats: true` 时，记录每个步骤的输入/输出行数、行数变化、耗时、物化耗时和 Schema；`schema_changes` 对比主输入展示新增/移除/类型变化字段（Join 会显示从维表带入的列）。
+- `stf export-story <config> --output <file> [--benchmark <benchmark.json>] [--samples N] [--top-values N]`：一次导出前端可直接渲染的 JSON；会临时强制开启逐步骤统计，并在配置失败时仍保留 quarantine 样例行。逐步骤 count/cache 会带来额外开销，因此该开关默认关闭，仅演示/导出时打开。
+- `examples/export_demo_story.py`：在正常运行之外，临时向合成交易数据注入 2 条未知商户交易（不修改原始 CSV），把质量拦截（2 行进入隔离区、sink 阻断）合并进同一份 `spark-story.json`。
+
 ## 性能实验（真实实测）
 
 数据：`data/bank_demo/dwd_txn.csv` 是合成的银行交易数据，24,000 行，`merchant_id=M0001` 占约 30%；benchmark 将其放大 50 倍到 **1,200,000 行**（`local[4]`、`spark.sql.shuffle.partitions=16`、Spark 3.5.9）。每个实验先 warm-up，再随机顺序跑 3 次取中位数；耗时来自 wall clock，shuffle / spill / tasks 来自 Spark REST API。
@@ -256,7 +270,7 @@ class MaskPhoneTransformer(Transformer):
 
 ## 测试与工程化
 
-- `pytest -q`：29 个测试，覆盖配置校验、插件注册、DAG 拓扑/环检测、各 Transformer、质量规则与 quarantine、端到端 engine（sink、runs、lineage）、FastAPI 接口。
+- `pytest -q`：32 个测试，覆盖配置校验、插件注册、DAG 拓扑/环检测、各 Transformer、质量规则与 quarantine、数据画像、数据故事导出、端到端 engine（sink、runs、lineage）、FastAPI 接口。
 - `.github/workflows/ci.yml`：Ubuntu + Java 17 + Python 3.11，安装依赖并运行 pytest。
 - `Dockerfile` / `docker-compose.yml`：本地容器化运行 API。
 - 代码结构见 [`docs/architecture.md`](docs/architecture.md)。
@@ -269,6 +283,7 @@ spark-transform-framework/
 ├── data/bank_demo/                 # 合成银行演示数据（非真实数据）
 ├── benchmark/benchmark_skew.py     # 可重复性能实验脚本
 ├── benchmark/results/              # 真实实测结果 (benchmark.json / benchmark.md)
+├── examples/export_demo_story.py  # 正常运行 + 脏数据演练，导出 spark-story.json
 ├── src/spark_transform_framework/
 │   ├── spec.py                     # Pydantic 配置模型
 │   ├── config.py                   # YAML/JSON 加载、环境变量、相对路径
@@ -277,8 +292,10 @@ spark-transform-framework/
 │   ├── dag.py                      # 依赖解析 + 拓扑排序
 │   ├── quality.py                  # 数据质量规则与隔离区
 │   ├── engine.py                   # Spark 执行引擎 + metrics/lineage
+│   ├── profile.py                  # DataFrame 数据画像
+│   ├── story.py                    # 数据故事快照构建/导出
 │   ├── api.py                      # FastAPI 接口
-│   └── cli.py                      # 命令行
+│   └── cli.py                      # 命令行（validate/run/serve/export-story）
 ├── tests/                          # pytest + 本地 PySpark 单测
 ├── docs/                           # 架构、扩展与 benchmark 说明
 ├── Dockerfile / docker-compose.yml

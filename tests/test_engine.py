@@ -121,6 +121,34 @@ def test_engine_end_to_end_with_lineage_and_runs(spark: Any, tmp_path: Path) -> 
     assert len(lineage_file.read_text(encoding="utf-8").splitlines()) >= 5
 
 
+def test_collect_step_stats_records_rows_and_schemas(spark: Any, tmp_path: Path) -> None:
+    spec = _pipeline(tmp_path)
+    spec.spark.collect_step_stats = True
+    engine = PipelineEngine(spark=spark, runs_dir=tmp_path / "runs")
+    result = engine.run(spec)
+
+    assert [source.name for source in result.sources] == ["txn", "merchants"]
+    assert result.sources[0].rows == 6
+    assert result.sources[1].rows == 3
+    assert result.sources[0].schema
+
+    steps = {step.step_id: step for step in result.steps}
+    assert steps["dedup"].input_rows == {"txn": 6}
+    assert steps["dedup"].rows_out == 5
+    assert steps["valid"].input_rows == {"dedup": 5}
+    assert steps["valid"].rows_out == 2
+    assert steps["joined"].input_rows == {"typed": 2, "merchants": 3}
+    assert steps["joined"].rows_out == 2
+    assert steps["summary"].rows_out == 2
+    assert steps["summary"].schema is not None
+    assert steps["summary"].materialize_ms is not None
+
+    saved = json.loads((tmp_path / "runs" / f"{result.run_id}.json").read_text(encoding="utf-8"))
+    assert saved["sources"][0]["rows"] == 6
+    assert saved["steps"][0]["rows_out"] == 5
+    assert "schema" in saved["steps"][0]
+
+
 def test_quality_failure_blocks_sink_and_writes_quarantine(spark: Any, tmp_path: Path) -> None:
     spec = _pipeline(tmp_path, fail_on_error=True, quality_expr="total_amount > 1000")
     engine = PipelineEngine(spark=spark)

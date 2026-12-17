@@ -81,6 +81,28 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_story(args: argparse.Namespace) -> int:
+    from .story import export_story
+
+    try:
+        story = export_story(
+            args.config,
+            args.output,
+            benchmark_path=args.benchmark,
+            sample_rows=args.samples,
+        )
+    except FrameworkError as exc:
+        print(f"[framework error] {exc}", file=sys.stderr)
+        return 1
+    run = story.get("run") or {}
+    print(
+        f"OK story={args.output} job={story.get('job')} "
+        f"status={run.get('status')} output_rows={run.get('output_rows')} "
+        f"trace_steps={len(story.get('trace') or [])}"
+    )
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -112,6 +134,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--output-json", help="Write the run result to this JSON file")
     p_run.add_argument("--json", action="store_true", help="Print the full run result as JSON")
     p_run.set_defaults(func=cmd_run)
+
+    p_export = sub.add_parser(
+        "export-story", help="Run a pipeline and export a JSON data-story snapshot for visualization"
+    )
+    p_export.add_argument("config")
+    p_export.add_argument("--output", required=True, help="Path to write the story JSON")
+    p_export.add_argument("--benchmark", help="Optional benchmark.json to embed in the story")
+    p_export.add_argument("--samples", type=int, default=3, help="Sample rows per dataset (default: 3)")
+    p_export.set_defaults(func=cmd_export_story)
 
     p_serve = sub.add_parser("serve", help="Start the FastAPI service")
     p_serve.add_argument("--host", default="127.0.0.1")

@@ -24,6 +24,10 @@ class SparkConfig(BaseModel):
     conf: dict[str, str] = Field(default_factory=dict)
     log_level: Literal["ALL", "DEBUG", "ERROR", "FATAL", "INFO", "OFF", "TRACE", "WARN"] = "WARN"
     count_output_rows: bool = True
+    # Opt-in profiling: materialize/cache each step and record row counts and
+    # output schemas in the run report. Useful for demos and data-story export;
+    # leave off for large production jobs to avoid extra actions/cache pressure.
+    collect_step_stats: bool = False
 
     @field_validator("conf", mode="before")
     @classmethod

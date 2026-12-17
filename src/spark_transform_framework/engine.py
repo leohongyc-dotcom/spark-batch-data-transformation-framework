@@ -25,6 +25,40 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _schema_to_list(schema: Any) -> list[dict[str, str]]:
+    return [
+        {
+            "name": field.name,
+            "type": field.dataType.simpleString(),
+            "nullable": field.nullable,
+        }
+        for field in schema.fields
+    ]
+
+
+@dataclass
+class SourceRunMetric:
+    name: str
+    type: str
+    path: str
+    duration_ms: int
+    rows: int | None = None
+    schema: list[dict[str, str]] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "name": self.name,
+            "type": self.type,
+            "path": self.path,
+            "duration_ms": self.duration_ms,
+        }
+        if self.rows is not None:
+            data["rows"] = self.rows
+        if self.schema is not None:
+            data["schema"] = self.schema
+        return data
+
+
 @dataclass
 class StepRunMetric:
     step_id: str
@@ -32,15 +66,28 @@ class StepRunMetric:
     inputs: list[str]
     duration_ms: int
     cached: bool = False
+    materialize_ms: int | None = None
+    input_rows: dict[str, int] | None = None
+    rows_out: int | None = None
+    schema: list[dict[str, str]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "step_id": self.step_id,
             "transformer": self.transformer,
             "inputs": self.inputs,
             "duration_ms": self.duration_ms,
             "cached": self.cached,
         }
+        if self.materialize_ms is not None:
+            data["materialize_ms"] = self.materialize_ms
+        if self.input_rows is not None:
+            data["input_rows"] = self.input_rows
+        if self.rows_out is not None:
+            data["rows_out"] = self.rows_out
+        if self.schema is not None:
+            data["schema"] = self.schema
+        return data
 
 
 @dataclass
@@ -54,6 +101,7 @@ class RunResult:
     output: str
     output_rows: int | None = None
     sink_path: str | None = None
+    sources: list[SourceRunMetric] = field(default_factory=list)
     steps: list[StepRunMetric] = field(default_factory=list)
     quality: dict[str, Any] | None = None
     quarantine_path: str | None = None
@@ -71,6 +119,7 @@ class RunResult:
             "output": self.output,
             "output_rows": self.output_rows,
             "sink_path": self.sink_path,
+            "sources": [source.to_dict() for source in self.sources],
             "steps": [step.to_dict() for step in self.steps],
             "quality": self.quality,
             "quarantine_path": self.quarantine_path,
@@ -228,7 +277,10 @@ class PipelineEngine:
         start_time = time.perf_counter()
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
         plan = self.validate(spec)
+        collect_stats = spec.spark.collect_step_stats
 
+        source_metrics: list[SourceRunMetric] = []
+        node_rows: dict[str, int] = {}
         step_metrics: list[StepRunMetric] = []
         lineage: list[dict[str, Any]] = []
         cached_dfs: list[DataFrame] = []
@@ -254,22 +306,44 @@ class PipelineEngine:
                 except Exception as exc:  # noqa: BLE001
                     raise ExecutionError(f"failed to load source {name!r} ({source.path}): {exc}") from exc
                 duration_ms = int((time.perf_counter() - t0) * 1000)
-                lineage.append(
-                    {
-                        "ts": _now_iso(),
-                        "run_id": run_id,
-                        "job": spec.job,
-                        "event": "source_loaded",
-                        "source": name,
-                        "type": source.type,
-                        "path": source.path,
-                        "duration_ms": duration_ms,
-                    }
-                )
+                rows: int | None = None
+                schema: list[dict[str, str]] | None = None
+                if collect_stats:
+                    rows = int(dataframes[name].count())
+                    schema = _schema_to_list(dataframes[name].schema)
+                    node_rows[name] = rows
+                    source_metrics.append(
+                        SourceRunMetric(
+                            name=name,
+                            type=source.type,
+                            path=source.path,
+                            duration_ms=duration_ms,
+                            rows=rows,
+                            schema=schema,
+                        )
+                    )
+                event: dict[str, Any] = {
+                    "ts": _now_iso(),
+                    "run_id": run_id,
+                    "job": spec.job,
+                    "event": "source_loaded",
+                    "source": name,
+                    "type": source.type,
+                    "path": source.path,
+                    "duration_ms": duration_ms,
+                }
+                if rows is not None:
+                    event["rows"] = rows
+                lineage.append(event)
 
             for planned in plan.steps:
                 step = planned.step
                 inputs = {name: dataframes[name] for name in planned.inputs}
+                input_rows = (
+                    {name: node_rows[name] for name in planned.inputs if name in node_rows}
+                    if collect_stats
+                    else None
+                )
                 ctx = TransformContext(job=spec.job, step_id=step.id, run_id=run_id, spark=spark)
                 t0 = time.perf_counter()
                 try:
@@ -284,10 +358,19 @@ class PipelineEngine:
                     raise ExecutionError(
                         f"step {step.id!r} ({step.type}) returned {type(output_df).__name__}, expected DataFrame"
                     )
-                if step.cache:
+                if step.cache or collect_stats:
                     output_df = output_df.cache()
                     cached_dfs.append(output_df)
                 duration_ms = int((time.perf_counter() - t0) * 1000)
+                materialize_ms: int | None = None
+                rows_out: int | None = None
+                schema_out: list[dict[str, str]] | None = None
+                if collect_stats:
+                    m0 = time.perf_counter()
+                    rows_out = int(output_df.count())
+                    materialize_ms = int((time.perf_counter() - m0) * 1000)
+                    schema_out = _schema_to_list(output_df.schema)
+                    node_rows[step.id] = rows_out
                 dataframes[step.id] = output_df
                 step_metrics.append(
                     StepRunMetric(
@@ -296,23 +379,31 @@ class PipelineEngine:
                         inputs=planned.inputs,
                         duration_ms=duration_ms,
                         cached=step.cache,
+                        materialize_ms=materialize_ms,
+                        input_rows=input_rows,
+                        rows_out=rows_out,
+                        schema=schema_out,
                     )
                 )
-                lineage.append(
-                    {
-                        "ts": _now_iso(),
-                        "run_id": run_id,
-                        "job": spec.job,
-                        "event": "step_completed",
-                        "step_id": step.id,
-                        "transformer": step.type,
-                        "inputs": planned.inputs,
-                        "output": step.id,
-                        "duration_ms": duration_ms,
-                    }
-                )
+                step_event: dict[str, Any] = {
+                    "ts": _now_iso(),
+                    "run_id": run_id,
+                    "job": spec.job,
+                    "event": "step_completed",
+                    "step_id": step.id,
+                    "transformer": step.type,
+                    "inputs": planned.inputs,
+                    "output": step.id,
+                    "duration_ms": duration_ms,
+                }
+                if rows_out is not None:
+                    step_event["rows_out"] = rows_out
+                if materialize_ms is not None:
+                    step_event["materialize_ms"] = materialize_ms
+                lineage.append(step_event)
 
             final_df = dataframes[plan.output]
+            result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
 
@@ -387,6 +478,7 @@ class PipelineEngine:
                 result.quality = exc.metrics
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
+            result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
             self._persist(result)
@@ -396,6 +488,7 @@ class PipelineEngine:
             result.error = str(exc)
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
+            result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
             self._persist(result)
@@ -405,6 +498,7 @@ class PipelineEngine:
             result.error = f"{type(exc).__name__}: {exc}"
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
+            result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
             self._persist(result)

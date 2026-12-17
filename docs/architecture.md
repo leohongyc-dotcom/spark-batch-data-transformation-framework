@@ -17,7 +17,8 @@
 | 编排层 | `dag.py` | 输入引用解析、拓扑排序、循环依赖检测、输出选择 |
 | 执行层 | `engine.py` | SparkSession 管理、读取 Source、按 DAG 执行、写 Sink |
 | 质量层 | `quality.py` | 规则 mask、单次聚合收集指标、quarantine 隔离 |
-| 接口层 | `cli.py`, `api.py` | 命令行与 FastAPI REST 接口 |
+| 数据故事层 | `profile.py`, `story.py` | DataFrame 画像、逐步骤行数/Schema 追踪、导出供前端渲染的数据快照 |
+| 接口层 | `cli.py`, `api.py` | 命令行（含 `export-story`）与 FastAPI REST 接口 |
 
 ## 3. 配置协议
 
@@ -159,6 +160,8 @@ mask_phone = "my_package.transformers:MaskPhoneTransformer"
 - `RunResult`：run_id、status、started_at/finished_at、duration_ms、output_rows、每一步 `{step_id, transformer, inputs, duration_ms, cached}`、quality metrics。
 - 若配置了 `runs_dir`，写 `runs/<run_id>.json`。
 - 若配置了 `lineage_dir`，写 `lineage/<run_id>.jsonl`，事件包括 `source_loaded`、`step_completed`、`quality_checked`、`quarantine_written`、`sink_written`。
+- `spark.collect_step_stats: true` 时，引擎会在每个 source 读取后和每个 transform 步骤后额外 count + 记录 schema，并 cache 中间结果以得到 `input_rows` / `rows_out` / `dropped_rows` / `materialize_ms`；默认关闭以避免生产任务的多余 action 开销。
+- `stf export-story` 会临时开启逐步骤统计，结合 `profile.py` 的数据画像（空值率、近似 distinct、数值分位数/直方图、低中基数 Top 值、样例行）和 `story.py` 的步骤追踪，生成供作品集前端渲染的 `spark-story.json`（可附带 `benchmark.json` 与隔离区演练结果）。
 
 这些事件结构简单，后续可以替换为 OpenLineage / DataHub 等标准事件，或者落到数据库。
 
