@@ -1,0 +1,292 @@
+# Spark Transform Framework
+
+一个面向 **Spark 批量数据转换** 的配置驱动、可扩展框架参考实现：用一份 YAML/JSON 描述数据源、转换步骤、数据质量规则和输出，把清洗、去重、字段转换、Join、聚合、质量校验和运行指标从重复的脚本里抽离出来，变成可复用、可测试、可扩展的组件。
+
+> 定位：**批量处理（Batch）**，不包含流式计算。示例数据全部是合成银行数据，不含任何真实客户信息。
+
+## 为什么做这个框架
+
+银行批量 ETL 场景里，常见的真实问题是：
+
+- 清洗、过滤、聚合、关联逻辑散落在一个个独立脚本和 SQL 里，复制粘贴多、复用少；
+- 每个任务都在重复写：怎么读文件、怎么校验、怎么写错误数据、怎么记录运行结果；
+- 口径变化时改动面大、回归成本高；
+- 遇到数据倾斜、Join 性能问题，没有统一的实验和调优入口。
+
+本框架的回答是：**新增一条批量转换链路 = 一份配置 + 复用/注册 Transformer**，而不是再复制一个新脚本。
+
+## 核心特性
+
+- **配置驱动**：YAML / JSON 定义 `sources → transform steps → quality → sink`，支持 `${ENV}` 环境变量插值。
+- **强类型校验**：Pydantic v2 校验 Pipeline / Step / Sink / Quality；每个 Transformer 有自己的 `params_model`，提交 Spark 前就把参数错误挡下来。
+- **DAG 编排**：步骤可以引用 source 或其他 step；自动拓扑排序、检测循环依赖、推断默认输入与最终输出。
+- **插件化 Transformer SPI**：统一 `resolve_inputs` / `transform` 接口；内置 filter、select、cast、rename、drop_columns、with_column、deduplicate、join、aggregate、repartition、limit；支持 Python entry point 发现第三方插件。
+- **数据质量与隔离**：`not_null / unique / range / accepted_values / expression / row_count` 规则；error 级问题行进入 quarantine，阻断 sink 写入，warn 级只记录；一次聚合 action 收集所有规则指标。
+- **运行指标与血缘事件**：记录每一步耗时、输入输出、质量指标，输出 `runs/<run_id>.json` 和 `lineage/<run_id>.jsonl`。
+- **REST API**：FastAPI 提供健康检查、插件列表、配置校验、提交运行、查询运行结果；可选 `X-API-Key` 和路径白名单。
+- **工程化**：pytest + 本地 PySpark 单测、GitHub Actions CI、Dockerfile / Docker Compose、可重复 benchmark 脚本。
+- **可解释的性能实测**：仓库自带 `benchmark/benchmark_skew.py`，在合成银行数据上对比 Join 策略和聚合倾斜处理（结果见下方）。
+
+## 架构
+
+```text
+任务配置 / 元数据 (YAML / JSON)
+          │
+          ▼
+Schema 校验与参数注入（Pydantic + 插件 params_model）
+          │
+          ▼
+Pipeline DAG 解析（输入引用 → 拓扑排序 → ExecutionPlan）
+          │
+          ▼
+Transformer 插件执行（PySpark DataFrame / Spark SQL 表达式）
+          │
+          ▼
+数据质量校验（规则 mask → 指标 → quarantine / 阻断）
+          │
+          ▼
+Sink 写入 + 运行指标 + 血缘事件 + REST API / CLI
+```
+
+核心抽象：
+
+| 抽象 | 职责 |
+| --- | --- |
+| `PipelineSpec` / `StepSpec` / `SinkSpec` | 声明式配置模型，提交 Spark 前完成结构校验 |
+| `Transformer` SPI | 统一插件接口；每个组件声明自己的 `params_model` |
+| `TransformerRegistry` | 注册、查找、参数校验、entry point 插件发现 |
+| `ExecutionPlan` / `build_plan` | 解析输入依赖、拓扑排序、循环检测、输出选择 |
+| `PipelineEngine` | 读取 source、执行 DAG、质量校验、写 sink、记录 metrics/lineage |
+| `evaluate_quality` | 行级质量 mask、隔离区、规则指标 |
+
+## 快速开始
+
+环境要求：Python 3.10+、Java 17（PySpark 3.5.x）。Windows 本地还需要 `winutils` 和 `HADOOP_HOME`（参见 `docs/architecture.md` 的环境说明）。
+
+```powershell
+cd E:\hyc\projects\spark-transform-framework
+python -m venv .venv
+. .\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+
+# 1. 查看已注册组件（不需要启动 Spark）
+stf list-transforms
+
+# 2. 只校验配置（不启动 Spark）
+stf validate configs\bank_txn_summary.yaml
+
+# 3. 运行合成银行数据流水线
+stf run configs\bank_txn_summary.yaml --master "local[4]" `
+  --runs-dir data\runs --lineage-dir data\lineage --json
+
+# 4. 运行测试
+pytest -q
+
+# 5. 启动本地 REST API（默认只监听 127.0.0.1:8000）
+stf serve --host 127.0.0.1 --port 8000
+```
+
+Windows 下如果已经配置了 PySpark 环境（`JAVA_HOME`、`HADOOP_HOME`、`PYSPARK_PYTHON`），也可以直接使用已有虚拟环境，只需把项目 `src` 加入 `PYTHONPATH`：
+
+```powershell
+$env:PYTHONPATH = "E:\hyc\projects\spark-transform-framework\src"
+python -m spark_transform_framework validate configs\bank_txn_summary.yaml
+```
+
+## 配置示例
+
+完整示例见 [`configs/bank_txn_summary.yaml`](configs/bank_txn_summary.yaml)：
+
+```yaml
+job: bank_txn_summary
+spark:
+  app_name: bank_txn_summary
+  master: local[4]
+  shuffle_partitions: 4
+  conf:
+    spark.sql.adaptive.enabled: "true"
+sources:
+  txn:
+    type: csv
+    path: ../data/bank_demo/dwd_txn.csv
+    options: { header: true, inferSchema: true }
+  merchants:
+    type: csv
+    path: ../data/bank_demo/merchants.csv
+    options: { header: true, inferSchema: true }
+transform:
+  - id: dedup_txn
+    type: deduplicate
+    input: txn
+    subset: [txn_id]
+  - id: valid_txn
+    type: filter
+    input: dedup_txn
+    condition: "amount IS NOT NULL AND CAST(amount AS DECIMAL(12, 2)) > 0 AND status = 'SUCCESS'"
+  - id: typed_txn
+    type: cast
+    columns: { amount: decimal(12,2) }
+  - id: txn_with_merchant
+    type: join
+    left: typed_txn
+    right: merchants
+    on: [merchant_id]
+    how: left
+    broadcast: true
+  - id: merchant_summary
+    type: aggregate
+    group_by: [merchant_id, merchant_name, category]
+    aggs:
+      - { name: txn_cnt, func: count, field: "*" }
+      - { name: total_amount, func: sum, field: amount }
+quality:
+  quarantine_path: ../data/processed/txn_summary_quarantine
+  fail_on_error: true
+  rules:
+    - { id: required_columns, type: not_null, columns: [merchant_id, merchant_name, txn_cnt] }
+    - { id: unique_merchant, type: unique, columns: [merchant_id] }
+    - { id: positive_total, type: expression, condition: "total_amount > 0" }
+sink:
+  type: parquet
+  path: ../data/processed/txn_summary
+  mode: overwrite
+```
+
+说明：
+
+- 相对路径相对于**配置文件所在目录**解析；`${VAR}` / `${VAR:-default}` 可注入环境变量。
+- 步骤公共字段：`id`、`type`、`input` / `inputs`、`cache`、`description`；其余字段是该 Transformer 的参数（由 `params_model` 校验）。
+- 例子中 `valid_txn` 的 `input` 指定了上游；不写 `input` 时默认取上一个步骤（或唯一 source）。
+- `YAML` 中 `on` 作为 join 字段名可正常使用（配置加载器把 YAML 1.1 的 `on/off/yes/no` 布尔解析限制回 `true/false`）。
+
+## 内置 Transformer
+
+| 类型 | 作用 | 关键参数 |
+| --- | --- | --- |
+| `filter` | 按 Spark SQL 表达式过滤行 | `condition` |
+| `select` | 选择/重排字段 | `columns` |
+| `cast` | 字段类型转换 | `columns: {col: dtype}` |
+| `rename` | 重命名字段 | `columns: {old: new}` |
+| `drop_columns` | 删除字段 | `columns` |
+| `with_column` | 新增/覆盖字段（SQL 表达式） | `name`, `expression` |
+| `deduplicate` | 去重，可按 key 保留最新记录 | `subset`, `order_by` |
+| `join` | 关联两个输入，支持 broadcast 提示 | `left`, `right`, `on`, `how`, `broadcast` |
+| `aggregate` | 分组聚合 | `group_by`, `aggs`（count/sum/avg/min/max/count_distinct） |
+| `repartition` | 调整分区数 / 按列分区 / coalesce | `num_partitions`, `columns`, `coalesce` |
+| `limit` | 截取前 N 行 | `n` |
+
+### 扩展自定义 Transformer
+
+```python
+from pydantic import BaseModel, Field
+from pyspark.sql import functions as F
+from spark_transform_framework import Transformer
+
+
+class MaskPhoneParams(BaseModel):
+    column: str = Field(min_length=1)
+    keep_last: int = Field(default=4, ge=0)
+
+
+class MaskPhoneTransformer(Transformer):
+    name = "mask_phone"
+    params_model = MaskPhoneParams
+
+    def transform(self, inputs, params, ctx):
+        df = next(iter(inputs.values()))
+        col = F.col(params.column)
+        masked_length = F.greatest(F.length(col) - F.lit(params.keep_last), F.lit(0))
+        masked = F.concat(F.repeat(F.lit("*"), masked_length), F.expr(f"RIGHT({params.column}, {params.keep_last})"))
+        return df.withColumn(params.column, masked)
+```
+
+注册方式有两种：
+
+1. 代码注册：`registry.register("mask_phone", MaskPhoneTransformer)`；
+2. 打包为插件，在 `pyproject.toml` 声明 entry point `spark_transform_framework.transformers`，`PipelineEngine(load_entry_points=True)` 自动发现。
+
+## 数据质量
+
+- 每条规则可设 `severity: error`（默认）或 `warn`。
+- 所有行级规则被转成布尔 mask，一次 `agg` 同时算出总行数、每条规则违规数、隔离行数；error 级违规行进入 quarantine。
+- `fail_on_error: true`（默认）时，若 error 规则失败：先写 quarantine，再抛 `DataQualityError`，**不写 sink**；`fail_on_error: false` 时写 clean 行到 sink 并保留 metrics。
+- `row_count` 规则检查总行数上下限。
+
+## 性能实验（真实实测）
+
+数据：`data/bank_demo/dwd_txn.csv` 是合成的银行交易数据，24,000 行，`merchant_id=M0001` 占约 30%；benchmark 将其放大 50 倍到 **1,200,000 行**（`local[4]`、`spark.sql.shuffle.partitions=16`、Spark 3.5.9）。每个实验先 warm-up，再随机顺序跑 3 次取中位数；耗时来自 wall clock，shuffle / spill / tasks 来自 Spark REST API。
+
+**Join 策略：交易事实表 inner join 200 行商户维表，再按 category 聚合**
+
+| 方案 | 中位耗时 | 相对基线 | Shuffle Read | Tasks |
+| --- | ---: | ---: | ---: | ---: |
+| Sort-Merge Join（关闭 broadcast、AQE 关闭） | 1,758 ms | 1.00x | 0.56 MB | 37 |
+| Broadcast Join | 950 ms | **1.85x** | <0.01 MB | 21 |
+| Broadcast Join + AQE | 958 ms | 1.84x | <0.01 MB | 6 |
+
+**聚合倾斜：按 merchant_id 聚合（热点 key M0001 占 30% 交易）**
+
+| 方案 | 中位耗时 | 相对基线 | Tasks |
+| --- | ---: | ---: | ---: |
+| 普通 GROUP BY | 1,015 ms | 1.00x | 20 |
+| 两阶段加盐聚合（8 salt buckets） | 1,566 ms | 0.65x | 36 |
+
+解读：
+
+- 小维表 Join 用 broadcast 把大表 shuffle 消掉，收益直接体现在耗时和 shuffle 量上。
+- 在这个数据规模 + 4 核本地环境下，**加盐聚合反而更慢**：SPARK 的 map-side partial aggregation 已经把 200 个 key 的中间结果压得很小，额外一轮 shuffle 和 8 倍 key 展开的开销超过了倾斜带来的长尾。所以加盐不是默认开关——要根据数据量、热点程度、并行度实测决定。这个“不盲上加盐”的结论本身就是框架想展示的工程判断。
+- 完整结果和复现命令见 [`benchmark/results/benchmark.md`](benchmark/results/benchmark.md) 与 [`docs/benchmark.md`](docs/benchmark.md)。
+
+## REST API
+
+`stf serve` 启动后访问 `http://127.0.0.1:8000/api/docs` 查看 OpenAPI：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/health` | 健康检查 |
+| GET | `/api/transforms` | 已注册 Transformer 及参数 JSON Schema |
+| POST | `/api/pipelines/validate` | 校验 pipeline 配置，返回执行计划 |
+| POST | `/api/pipelines/run` | 提交并同步执行（本地/可信环境） |
+| GET | `/api/runs` | 最近的运行结果 |
+| GET | `/api/runs/{run_id}` | 某次运行结果 |
+
+安全边界：默认绑定 `127.0.0.1`；可通过环境变量 `STF_API_KEY` 启用 `X-API-Key` 鉴权，通过 `STF_ALLOWED_BASE_DIR` 把数据路径限制在指定目录内。**不要把能执行任意配置的 API 直接暴露到公网**；如果要在线上展示，建议只暴露“配置校验 + DAG 预览 + 预计算样例结果”，执行放到受控环境。
+
+## 测试与工程化
+
+- `pytest -q`：29 个测试，覆盖配置校验、插件注册、DAG 拓扑/环检测、各 Transformer、质量规则与 quarantine、端到端 engine（sink、runs、lineage）、FastAPI 接口。
+- `.github/workflows/ci.yml`：Ubuntu + Java 17 + Python 3.11，安装依赖并运行 pytest。
+- `Dockerfile` / `docker-compose.yml`：本地容器化运行 API。
+- 代码结构见 [`docs/architecture.md`](docs/architecture.md)。
+
+## 项目结构
+
+```text
+spark-transform-framework/
+├── configs/bank_txn_summary.yaml   # 示例配置：合成银行交易批量流水线
+├── data/bank_demo/                 # 合成银行演示数据（非真实数据）
+├── benchmark/benchmark_skew.py     # 可重复性能实验脚本
+├── benchmark/results/              # 真实实测结果 (benchmark.json / benchmark.md)
+├── src/spark_transform_framework/
+│   ├── spec.py                     # Pydantic 配置模型
+│   ├── config.py                   # YAML/JSON 加载、环境变量、相对路径
+│   ├── registry.py                 # Transformer SPI + 注册表
+│   ├── builtins.py                 # 内置 Transformer
+│   ├── dag.py                      # 依赖解析 + 拓扑排序
+│   ├── quality.py                  # 数据质量规则与隔离区
+│   ├── engine.py                   # Spark 执行引擎 + metrics/lineage
+│   ├── api.py                      # FastAPI 接口
+│   └── cli.py                      # 命令行
+├── tests/                          # pytest + 本地 PySpark 单测
+├── docs/                           # 架构、扩展与 benchmark 说明
+├── Dockerfile / docker-compose.yml
+└── .github/workflows/ci.yml
+```
+
+## 当前限制（有意保持最小版本）
+
+- 仅支持批量处理，不包含 Structured Streaming；调度交给 Airflow / DolphinScheduler 等外部系统。
+- Source/Sink 直接使用 Spark 支持的路径（本地 / HDFS / S3 等），没有做数据目录 catalog 管理。
+- 配置里的 SQL 表达式只适合可信作者编写；如果开放给不可信用户，需要进一步做表达式白名单/沙箱。
+- 幂等性依赖 `overwrite` / `overwrite_partitions`；生产环境可扩展为 Delta/Iceberg MERGE。
+- 运行记录默认落在本地 JSON/JSONL 文件；生产环境可替换为数据库或 OpenLineage。

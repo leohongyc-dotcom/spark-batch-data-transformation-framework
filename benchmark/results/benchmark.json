@@ -1,0 +1,241 @@
+{
+  "generated_at": "2026-12-17T12:10:49Z",
+  "environment": {
+    "spark_version": "3.5.9",
+    "master": "local[4]",
+    "python": "3.10.11",
+    "spark_ui": "http://127.0.0.1:4040"
+  },
+  "dataset": {
+    "name": "bank_demo.dwd_txn (synthetic, seed 20261217)",
+    "scale_factor": 50,
+    "rows": 1200000,
+    "hot_merchant": "M0001 (~30% of transactions)",
+    "shuffle_partitions": 16
+  },
+  "groups": {
+    "join": {
+      "experiments": [
+        {
+          "name": "sort_merge_join",
+          "label": "Sort-Merge Join（关闭广播）",
+          "description": "AQE 关闭、禁用 broadcast join，走 sort-merge shuffle。",
+          "iterations": 3,
+          "runtime_ms_median": 1758,
+          "runtime_ms_min": 1643,
+          "runtime_ms_max": 2174,
+          "shuffle_read_bytes_median": 589349,
+          "shuffle_write_bytes_median": 589349,
+          "spill_bytes_median": 0,
+          "tasks_median": 37,
+          "runs": [
+            {
+              "shuffle_read_bytes": 589349,
+              "shuffle_write_bytes": 589349,
+              "spill_bytes": 0,
+              "tasks": 37,
+              "stage_count": 7,
+              "runtime_ms": 1758,
+              "iteration": 1
+            },
+            {
+              "shuffle_read_bytes": 589349,
+              "shuffle_write_bytes": 589349,
+              "spill_bytes": 0,
+              "tasks": 37,
+              "stage_count": 7,
+              "runtime_ms": 2174,
+              "iteration": 2
+            },
+            {
+              "shuffle_read_bytes": 589349,
+              "shuffle_write_bytes": 589349,
+              "spill_bytes": 0,
+              "tasks": 37,
+              "stage_count": 7,
+              "runtime_ms": 1643,
+              "iteration": 3
+            }
+          ],
+          "speedup_vs_baseline": 1.0
+        },
+        {
+          "name": "broadcast_join",
+          "label": "Broadcast Join",
+          "description": "显式广播 200 行商户维表，避免大表 shuffle。",
+          "iterations": 3,
+          "runtime_ms_median": 950,
+          "runtime_ms_min": 842,
+          "runtime_ms_max": 1486,
+          "shuffle_read_bytes_median": 742,
+          "shuffle_write_bytes_median": 742,
+          "spill_bytes_median": 0,
+          "tasks_median": 21,
+          "runs": [
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 21,
+              "stage_count": 6,
+              "runtime_ms": 950,
+              "iteration": 1
+            },
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 21,
+              "stage_count": 6,
+              "runtime_ms": 1486,
+              "iteration": 2
+            },
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 21,
+              "stage_count": 6,
+              "runtime_ms": 842,
+              "iteration": 3
+            }
+          ],
+          "speedup_vs_baseline": 1.85
+        },
+        {
+          "name": "broadcast_join_aqe",
+          "label": "Broadcast Join + AQE",
+          "description": "显式广播 + AQE 动态合并分区。",
+          "iterations": 3,
+          "runtime_ms_median": 958,
+          "runtime_ms_min": 861,
+          "runtime_ms_max": 1374,
+          "shuffle_read_bytes_median": 742,
+          "shuffle_write_bytes_median": 742,
+          "spill_bytes_median": 0,
+          "tasks_median": 6,
+          "runs": [
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 6,
+              "stage_count": 6,
+              "runtime_ms": 958,
+              "iteration": 1
+            },
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 6,
+              "stage_count": 6,
+              "runtime_ms": 1374,
+              "iteration": 2
+            },
+            {
+              "shuffle_read_bytes": 742,
+              "shuffle_write_bytes": 742,
+              "spill_bytes": 0,
+              "tasks": 6,
+              "stage_count": 6,
+              "runtime_ms": 861,
+              "iteration": 3
+            }
+          ],
+          "speedup_vs_baseline": 1.84
+        }
+      ]
+    },
+    "aggregate": {
+      "experiments": [
+        {
+          "name": "group_by_baseline",
+          "label": "普通 GROUP BY",
+          "description": "按 merchant_id 聚合；M0001 占约 30% 交易，单个 task 承载热点 key。",
+          "iterations": 3,
+          "runtime_ms_median": 1015,
+          "runtime_ms_min": 812,
+          "runtime_ms_max": 1040,
+          "shuffle_read_bytes_median": 5885,
+          "shuffle_write_bytes_median": 5885,
+          "spill_bytes_median": 0,
+          "tasks_median": 20,
+          "runs": [
+            {
+              "shuffle_read_bytes": 5885,
+              "shuffle_write_bytes": 5885,
+              "spill_bytes": 0,
+              "tasks": 20,
+              "stage_count": 5,
+              "runtime_ms": 1015,
+              "iteration": 1
+            },
+            {
+              "shuffle_read_bytes": 5885,
+              "shuffle_write_bytes": 5885,
+              "spill_bytes": 0,
+              "tasks": 20,
+              "stage_count": 5,
+              "runtime_ms": 1040,
+              "iteration": 2
+            },
+            {
+              "shuffle_read_bytes": 5885,
+              "shuffle_write_bytes": 5885,
+              "spill_bytes": 0,
+              "tasks": 20,
+              "stage_count": 5,
+              "runtime_ms": 812,
+              "iteration": 3
+            }
+          ],
+          "speedup_vs_baseline": 1.0
+        },
+        {
+          "name": "group_by_salted",
+          "label": "两阶段加盐聚合",
+          "description": "8 个 salt bucket 打散热点 key + 二次聚合。",
+          "iterations": 3,
+          "runtime_ms_median": 1566,
+          "runtime_ms_min": 1349,
+          "runtime_ms_max": 2094,
+          "shuffle_read_bytes_median": 21460,
+          "shuffle_write_bytes_median": 21460,
+          "spill_bytes_median": 0,
+          "tasks_median": 36,
+          "runs": [
+            {
+              "shuffle_read_bytes": 21460,
+              "shuffle_write_bytes": 21460,
+              "spill_bytes": 0,
+              "tasks": 36,
+              "stage_count": 6,
+              "runtime_ms": 1566,
+              "iteration": 1
+            },
+            {
+              "shuffle_read_bytes": 21460,
+              "shuffle_write_bytes": 21460,
+              "spill_bytes": 0,
+              "tasks": 36,
+              "stage_count": 6,
+              "runtime_ms": 2094,
+              "iteration": 2
+            },
+            {
+              "shuffle_read_bytes": 21460,
+              "shuffle_write_bytes": 21460,
+              "spill_bytes": 0,
+              "tasks": 36,
+              "stage_count": 6,
+              "runtime_ms": 1349,
+              "iteration": 3
+            }
+          ],
+          "speedup_vs_baseline": 0.65
+        }
+      ]
+    }
+  }
+}

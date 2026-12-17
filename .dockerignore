@@ -1,0 +1,11 @@
+.git
+.venv
+.venv-workers
+__pycache__
+.pytest_cache
+data/scaled
+data/processed
+data/runs
+data/lineage
+benchmark/results
+spark-warehouse

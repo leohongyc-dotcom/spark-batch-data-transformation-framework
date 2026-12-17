@@ -1,0 +1,79 @@
+job: bank_txn_summary
+description: 合成银行交易数据的批量清洗、关联、聚合与数据质量校验流水线
+spark:
+  app_name: bank_txn_summary
+  master: local[4]
+  shuffle_partitions: 4
+  log_level: WARN
+  conf:
+    spark.sql.adaptive.enabled: "true"
+    spark.sql.adaptive.skewJoin.enabled: "true"
+sources:
+  txn:
+    type: csv
+    path: ../data/bank_demo/dwd_txn.csv
+    options:
+      header: true
+      inferSchema: true
+  merchants:
+    type: csv
+    path: ../data/bank_demo/merchants.csv
+    options:
+      header: true
+      inferSchema: true
+transform:
+  - id: dedup_txn
+    type: deduplicate
+    input: txn
+    subset: [txn_id]
+  - id: valid_txn
+    type: filter
+    input: dedup_txn
+    condition: "amount IS NOT NULL AND CAST(amount AS DECIMAL(12, 2)) > 0 AND status = 'SUCCESS'"
+  - id: typed_txn
+    type: cast
+    columns:
+      amount: decimal(12,2)
+  - id: txn_with_merchant
+    type: join
+    left: typed_txn
+    right: merchants
+    on: [merchant_id]
+    how: left
+    broadcast: true
+  - id: merchant_summary
+    type: aggregate
+    group_by: [merchant_id, merchant_name, category]
+    aggs:
+      - { name: txn_cnt, func: count, field: "*" }
+      - { name: total_amount, func: sum, field: amount }
+      - { name: avg_amount, func: avg, field: amount }
+  - id: final_output
+    type: select
+    columns: [merchant_id, merchant_name, category, txn_cnt, total_amount, avg_amount]
+quality:
+  quarantine_path: ../data/processed/txn_summary_quarantine
+  quarantine_format: parquet
+  fail_on_error: true
+  rules:
+    - id: required_columns
+      type: not_null
+      columns: [merchant_id, merchant_name, txn_cnt]
+      severity: error
+    - id: unique_merchant
+      type: unique
+      columns: [merchant_id]
+      severity: error
+    - id: positive_total
+      type: expression
+      condition: "total_amount > 0"
+      severity: error
+    - id: txn_count_range
+      type: range
+      column: txn_cnt
+      min: 1
+      severity: warn
+sink:
+  type: parquet
+  path: ../data/processed/txn_summary
+  mode: overwrite

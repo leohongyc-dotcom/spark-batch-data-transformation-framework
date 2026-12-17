@@ -1,0 +1,15 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      STF_ALLOWED_BASE_DIR: /app/data
+      # STF_API_KEY: change-me
+      # STF_MASTER: local[2]
+    volumes:
+      - ./data:/app/data
+    mem_limit: 2g
+    cpus: 2

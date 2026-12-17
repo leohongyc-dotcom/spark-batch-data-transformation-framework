@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+.spark-tmp/
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Generated run artifacts / local data
+data/processed/
+data/scaled/
+data/runs/
+data/lineage/
+benchmark/eventlogs/
+runs/
+logs/
+*.log
+.env
+*.local
