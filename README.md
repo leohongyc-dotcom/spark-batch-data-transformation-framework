@@ -3,6 +3,8 @@
 一个面向 **Spark 批量数据转换** 的配置驱动、可扩展框架参考实现：用一份 YAML/JSON 描述数据源、转换步骤、数据质量规则和输出，把清洗、去重、字段转换、Join、聚合、质量校验和运行指标从重复的脚本里抽离出来，变成可复用、可测试、可扩展的组件。
 
 > 定位：**批量处理（Batch）**，不包含流式计算。示例数据全部是合成银行数据，不含任何真实客户信息。
+>
+> 代码仓库：<https://github.com/leohongyc-dotcom/spark-transform-framework>（GitHub Actions CI 已通过）
 
 ## 为什么做这个框架
 
