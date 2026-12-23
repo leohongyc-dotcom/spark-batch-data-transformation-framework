@@ -24,3 +24,5 @@ logs/
 *.log
 .env
 *.local
+# IDE
+.idea/

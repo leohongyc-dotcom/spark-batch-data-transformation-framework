@@ -67,10 +67,10 @@ Sink 写入 + 运行指标 + 血缘事件 + REST API / CLI
 
 ## 快速开始
 
-环境要求：Python 3.10+、Java 17（PySpark 3.5.x）。Windows 本地还需要 `winutils` 和 `HADOOP_HOME`（参见 `docs/architecture.md` 的环境说明）。
+环境要求：Python 3.10+、Java 17（PySpark 3.5.x）。Windows 本地还需要 `winutils`：把 `winutils.exe`、`hadoop.dll` 放进 `HADOOP_HOME\bin`，并把该目录加进 `PATH`（只设 `HADOOP_HOME` 不设 `PATH` 会在写文件时报 `UnsatisfiedLinkError: NativeIO$Windows.access0`）。详见 `docs/architecture.md` 的环境说明。
 
 ```powershell
-cd E:\hyc\projects\spark-batch-data-transformation-framework
+cd spark-batch-data-transformation-framework
 python -m venv .venv
 . .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
@@ -109,6 +109,14 @@ Windows 下如果已经配置了 PySpark 环境（`JAVA_HOME`、`HADOOP_HOME`、
 $env:PYTHONPATH = "E:\hyc\projects\spark-batch-data-transformation-framework\src"
 python -m spark_transform_framework validate configs\bank_txn_summary.yaml
 ```
+
+### 在 IDE 里打开（PyCharm / IntelliJ IDEA + Python 插件）
+
+本地已生成 `.idea` 配置（不入库），导入后通常无需手工设置：
+
+- **解释器**：`Python 3.10 (.venv)`，指向 `.venv\Scripts\python.exe`；源码根为 `src`（测试根 `tests`），`.venv` 与 `data/processed|scaled|runs|lineage` 已排除索引。
+- **运行配置**：`pytest 全部测试`、`stf run bank_txn_sql_idempotent`、`stf serve (REST API)`；三者都已带上 `JAVA_HOME`、`HADOOP_HOME`、`PYSPARK_PYTHON`、`PYSPARK_DRIVER_PYTHON`。
+- 如果 IDE 提示解释器无效，在 *Project Structure → SDK* 里重新选一次 `.venv\Scripts\python.exe` 即可（SDK 名 `Python 3.10 (spark-batch-data-transformation-framework)`）。
 
 ## 配置示例
 

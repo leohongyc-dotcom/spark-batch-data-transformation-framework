@@ -344,7 +344,7 @@ def write_reports(result: dict[str, Any]) -> None:
     json_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     lines = [
-        "# Spark 性能对比实验（自动生成）",
+        "# Spark 性能对比实验",
         "",
         f"- 生成时间：{result['generated_at']}",
         f"- 环境：Spark {result['environment']['spark_version']} / {result['environment']['master']}",

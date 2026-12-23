@@ -80,7 +80,7 @@ python benchmark\benchmark_skew.py --scale 50 --iterations 3
 结果会写入：
 
 - `benchmark/results/benchmark.json`（完整原始数据）
-- `benchmark/results/benchmark.md`（自动生成的 Markdown 表）
+- `benchmark/results/benchmark.md`（Markdown 表）
 - 缩放后的 Parquet 数据在 `data/scaled/`（已 gitignore，可重新生成）
 
 ## 5. 已知实验限制
