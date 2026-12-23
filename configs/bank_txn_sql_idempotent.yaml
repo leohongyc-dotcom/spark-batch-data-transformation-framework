@@ -1,0 +1,98 @@
+job: bank_txn_daily_sql
+description: 银行交易日的分层转换示例：整段 Spark SQL + 幂等重跑 + OpenLineage 血缘 + 原子落盘
+spark:
+  app_name: bank_txn_daily_sql
+  master: local[4]
+  shuffle_partitions: 4
+  log_level: WARN
+  collect_step_stats: true
+  conf:
+    spark.sql.adaptive.enabled: "true"
+    spark.sql.adaptive.skewJoin.enabled: "true"
+# 血缘同时输出框架自有 JSONL 和 OpenLineage RunEvent
+lineage:
+  format: both
+  namespace: stf.bank.batch
+# 同一个业务日期重复提交 → 第二次直接跳过，不启动 Spark、不重写分区
+idempotency:
+  key: "${BIZ_DATE:-2026-12-01}"
+  strategy: skip
+sources:
+  txn:
+    type: csv
+    path: ../data/bank_demo/dwd_txn.csv
+    options:
+      header: true
+      inferSchema: true
+  merchants:
+    type: csv
+    path: ../data/bank_demo/merchants.csv
+    options:
+      header: true
+      inferSchema: true
+transform:
+  # 1) 清洗 + 去重放在一条 SQL 里：窗口函数取最新一条，再过滤失败交易与非正金额
+  - id: txn_clean
+    type: sql
+    input: txn
+    query: |
+      SELECT txn_id, account_id, cust_id, branch_id, merchant_id, dt,
+             CAST(amount AS DECIMAL(12, 2)) AS amount, txn_ts, status
+      FROM (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY txn_ts DESC) AS rn
+        FROM txn
+        WHERE status = 'SUCCESS' AND amount IS NOT NULL
+      )
+      WHERE rn = 1 AND amount > 0
+  # 2) 多输入 SQL：维表通过 views 显式命名，避免和上游 step 名混淆
+  - id: txn_enriched
+    type: sql
+    inputs: [txn_clean, merchants]
+    views:
+      dim_merchant: merchants
+    query: |
+      SELECT t.dt, t.txn_id, t.cust_id, t.merchant_id,
+             m.merchant_name, m.category, m.city, t.amount
+      FROM txn_clean t
+      LEFT JOIN dim_merchant m ON t.merchant_id = m.merchant_id
+  # 3) 商户日汇总（产出按 dt 分区）
+  - id: merchant_daily
+    type: sql
+    input: txn_enriched
+    query: |
+      SELECT dt, merchant_id, merchant_name, category, city,
+             COUNT(*) AS txn_cnt,
+             SUM(amount) AS total_amount,
+             AVG(amount) AS avg_amount,
+             COUNT(DISTINCT cust_id) AS cust_cnt
+      FROM txn_enriched
+      GROUP BY dt, merchant_id, merchant_name, category, city
+quality:
+  quarantine_path: ../data/processed/merchant_daily_sql_quarantine
+  quarantine_format: parquet
+  fail_on_error: true
+  rules:
+    - id: required_columns
+      type: not_null
+      columns: [dt, merchant_id, txn_cnt]
+      severity: error
+    - id: unique_merchant_day
+      type: unique
+      columns: [dt, merchant_id]
+      severity: error
+    - id: positive_total
+      type: expression
+      condition: "total_amount > 0"
+      severity: error
+    - id: txn_count_range
+      type: range
+      column: txn_cnt
+      min: 1
+      severity: warn
+sink:
+  type: parquet
+  path: ../data/processed/merchant_daily_sql
+  mode: overwrite
+  partition_by: [dt]
+  # 先写 __staging__ 再整体替换：失败不会留下半个分区
+  atomic_write: true

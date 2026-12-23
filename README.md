@@ -24,9 +24,10 @@
 - **配置驱动**：YAML / JSON 定义 `sources → transform steps → quality → sink`，支持 `${ENV}` 环境变量插值。
 - **强类型校验**：Pydantic v2 校验 Pipeline / Step / Sink / Quality；每个 Transformer 有自己的 `params_model`，提交 Spark 前就把参数错误挡下来。
 - **DAG 编排**：步骤可以引用 source 或其他 step；自动拓扑排序、检测循环依赖、推断默认输入与最终输出。
-- **插件化 Transformer SPI**：统一 `resolve_inputs` / `transform` 接口；内置 filter、select、cast、rename、drop_columns、with_column、deduplicate、join、aggregate、repartition、limit；支持 Python entry point 发现第三方插件。
+- **插件化 Transformer SPI**：统一 `resolve_inputs` / `transform` 接口；内置 filter、select、cast、rename、drop_columns、with_column、deduplicate、join、aggregate、repartition、limit、**sql**（整段 Spark SQL，多语句、临时视图）；支持 Python entry point 发现第三方插件。
 - **数据质量与隔离**：`not_null / unique / range / accepted_values / expression / row_count` 规则；error 级问题行进入 quarantine，阻断 sink 写入，warn 级只记录；一次聚合 action 收集所有规则指标。
-- **运行指标与血缘事件**：记录每一步耗时、输入输出、质量指标，输出 `runs/<run_id>.json` 和 `lineage/<run_id>.jsonl`。
+- **批量可靠性**：幂等重跑（幂等键 + 运行台账，同批次重复提交直接跳过）、`overwrite_partitions` 动态分区覆盖、`atomic_write` 先写 `__staging__` 再整体替换，失败不留半个分区。
+- **运行指标与血缘事件**：记录每一步耗时、输入输出、质量指标，输出 `runs/<run_id>.json`、`lineage/<run_id>.jsonl`，并额外产出 **OpenLineage RunEvent**（`lineage/<run_id>.openlineage.jsonl`，START + COMPLETE/FAIL，含 schema / outputStatistics / 数据质量 facet）。
 - **数据画像与数据故事导出**：`stf export-story` 可输出 `spark-story.json`，包含源表/结果表画像、逐步骤行数与 Schema 变化、质量校验与隔离区演练、benchmark 对照，供前端直接渲染交互式数据实验台。
 - **REST API**：FastAPI 提供健康检查、插件列表、配置校验、提交运行、查询运行结果；可选 `X-API-Key` 和路径白名单。
 - **工程化**：pytest + 本地 PySpark 单测、GitHub Actions CI、Dockerfile / Docker Compose、可重复 benchmark 脚本。
@@ -83,6 +84,13 @@ stf validate configs\bank_txn_summary.yaml
 # 3. 运行合成银行数据流水线
 stf run configs\bank_txn_summary.yaml --master "local[4]" `
   --runs-dir data\runs --lineage-dir data\lineage --json
+
+# 3b. 整段 SQL + 幂等 + OpenLineage 的分层示例（第二次运行会直接跳过）
+stf validate configs\bank_txn_sql_idempotent.yaml
+stf run configs\bank_txn_sql_idempotent.yaml --runs-dir data\runs --lineage-dir data\lineage
+stf run configs\bank_txn_sql_idempotent.yaml --runs-dir data\runs --lineage-dir data\lineage   # SKIPPED
+stf ledger configs\bank_txn_sql_idempotent.yaml --runs-dir data\runs
+stf run configs\bank_txn_sql_idempotent.yaml --force --runs-dir data\runs --lineage-dir data\lineage
 
 # 4. 运行测试
 pytest -q
@@ -183,6 +191,9 @@ sink:
 | `aggregate` | 分组聚合 | `group_by`, `aggs`（count/sum/avg/min/max/count_distinct） |
 | `repartition` | 调整分区数 / 按列分区 / coalesce | `num_partitions`, `columns`, `coalesce` |
 | `limit` | 截取前 N 行 | `n` |
+| `sql` | 跑整段 Spark SQL：上游输入自动注册为临时视图，支持多条语句（最后一条返回结果）、`sql_file`、额外视图映射 | `query` 或 `sql_file`，`views: {view: input}` |
+
+`sql` 是最贴近"银行平台把既有 SQL 资产接进来"的组件：一条 step 就能完成窗口去重、CTAS/临时视图、维表关联和聚合，不需要为每种组合新增算子。
 
 ### 扩展自定义 Transformer
 
@@ -221,7 +232,42 @@ class MaskPhoneTransformer(Transformer):
 - `fail_on_error: true`（默认）时，若 error 规则失败：先写 quarantine，再抛 `DataQualityError`，**不写 sink**；`fail_on_error: false` 时写 clean 行到 sink 并保留 metrics。
 - `row_count` 规则检查总行数上下限。
 
+## 重跑语义：幂等、原子落盘、血缘
+
+银行批量最常见的事故不是"跑不出来"，而是"重跑一遍数据翻倍"。这三块是配套的：
+
+**1）幂等重跑（`idempotency`）**
+
+```yaml
+idempotency:
+  key: "${BIZ_DATE}"     # 通常来自调度：业务日期、批次号
+  strategy: skip         # skip: 已成功过就跳过；rerun: 只记账不跳过
+```
+
+- 框架把 `job + key + 配置指纹(spec_hash)` 写进运行台账 `<runs_dir>/ledger.jsonl`；三者都命中且历史状态为 `success` 时，**直接返回 `status: skipped`，不启动 Spark、不碰 sink**。
+- 配置改过（比如过滤条件变了）指纹就变，不会误跳过——这一点比"只看 file existence"的写法安全。
+- 命令行：`stf ledger <config>` 查台账；`stf run <config> --force` 强制重跑；`--idempotency-key 2026-12-01` 临时覆盖键。
+- 实测：同一业务日期第二次提交，`SKIPPED ... reason=idempotency_key_already_completed`，sink 文件 mtime 不变。
+
+**2）原子落盘（`sink.atomic_write: true`）**
+
+先写同级 `<path>.__staging__`，成功后再替换正式目录；失败时正式目录保持上一次的完整结果，不会出现"删了旧数据、新数据写一半"的窗口。仅对 `mode: overwrite` + 本地路径生效，其他组合如实直写（不给假保证）。
+
+**3）OpenLineage 血缘（`lineage.format`）**
+
+```yaml
+lineage:
+  format: both            # internal | openlineage | both
+  namespace: stf.bank.batch
+```
+
+- `internal`：框架自有 JSONL（轻量、好渲染）。
+- `openlineage`：标准 RunEvent，`lineage/<run_id>.openlineage.jsonl`，一个任务两条事件（START、COMPLETE/FAIL），`runId` 由 `namespace/job/run_id` 派生 uuid5，可稳定关联。
+- facet 只填能真话填的字段：输入 `dataSource` + `schema`，输出 `schema` + `outputStatistics.rowCount` + 自定义 `dataQualityMetrics`（规则数、干净行、隔离行、quarantine 路径），失败时带 `error.message`。
+- 幂等跳过的运行**不发** OpenLineage 事件（没产生新数据，发了会让平台误判表已刷新）。
+
 ## 数据画像与数据故事
+
 
 框架除了服务生产任务，也可以把一次真实运行“讲清楚”：
 
@@ -272,7 +318,7 @@ class MaskPhoneTransformer(Transformer):
 
 ## 测试与工程化
 
-- `pytest -q`：32 个测试，覆盖配置校验、插件注册、DAG 拓扑/环检测、各 Transformer、质量规则与 quarantine、数据画像、数据故事导出、端到端 engine（sink、runs、lineage）、FastAPI 接口。
+- `pytest -q`：44 个测试，覆盖配置校验、插件注册、DAG 拓扑/环检测、各 Transformer、质量规则与 quarantine、数据画像、数据故事导出、端到端 engine（sink、runs、lineage）、FastAPI 接口、SQL 组件、幂等台账与原子落盘、OpenLineage 事件。
 - `.github/workflows/ci.yml`：Ubuntu + Java 17 + Python 3.11，安装依赖并运行 pytest。
 - `Dockerfile` / `docker-compose.yml`：本地容器化运行 API。
 - 代码结构见 [`docs/architecture.md`](docs/architecture.md)。
@@ -293,11 +339,12 @@ spark-batch-data-transformation-framework/
 │   ├── builtins.py                 # 内置 Transformer
 │   ├── dag.py                      # 依赖解析 + 拓扑排序
 │   ├── quality.py                  # 数据质量规则与隔离区
-│   ├── engine.py                   # Spark 执行引擎 + metrics/lineage
+│   ├── lineage.py                  # OpenLineage RunEvent 序列化
+│   ├── engine.py                   # Spark 执行引擎 + metrics/lineage + 幂等台账
 │   ├── profile.py                  # DataFrame 数据画像
 │   ├── story.py                    # 数据故事快照构建/导出
 │   ├── api.py                      # FastAPI 接口
-│   └── cli.py                      # 命令行（validate/run/serve/export-story）
+│   └── cli.py                      # 命令行（validate/run/ledger/serve/export-story）
 ├── tests/                          # pytest + 本地 PySpark 单测
 ├── docs/                           # 架构、扩展与 benchmark 说明
 ├── Dockerfile / docker-compose.yml
@@ -309,5 +356,5 @@ spark-batch-data-transformation-framework/
 - 仅支持批量处理，不包含 Structured Streaming；调度交给 Airflow / DolphinScheduler 等外部系统。
 - Source/Sink 直接使用 Spark 支持的路径（本地 / HDFS / S3 等），没有做数据目录 catalog 管理。
 - 配置里的 SQL 表达式只适合可信作者编写；如果开放给不可信用户，需要进一步做表达式白名单/沙箱。
-- 幂等性依赖 `overwrite` / `overwrite_partitions`；生产环境可扩展为 Delta/Iceberg MERGE。
-- 运行记录默认落在本地 JSON/JSONL 文件；生产环境可替换为数据库或 OpenLineage。
+- 幂等实现是运行台账+跳过、分区覆盖+staging 替换，不是事务级 MERGE；要求按主键更新的场景应接 Delta/Iceberg MERGE。
+- 运行记录与台账默认落在本地 JSON/JSONL 文件；OpenLineage 事件已按标准格式落盘，但尚未内置 HTTP transport 直推 Marquez 等服务端。

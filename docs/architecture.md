@@ -15,8 +15,9 @@
 | 配置层 | `spec.py`, `config.py` | Pydantic 模型校验、`${ENV}` 插值、相对路径解析 |
 | 插件层 | `registry.py`, `builtins.py` | Transformer SPI、参数模型、注册表、entry point 发现 |
 | 编排层 | `dag.py` | 输入引用解析、拓扑排序、循环依赖检测、输出选择 |
-| 执行层 | `engine.py` | SparkSession 管理、读取 Source、按 DAG 执行、写 Sink |
+| 执行层 | `engine.py` | SparkSession 管理、读取 Source、按 DAG 执行、写 Sink、幂等台账 |
 | 质量层 | `quality.py` | 规则 mask、单次聚合收集指标、quarantine 隔离 |
+| 血缘层 | `lineage.py` | 把一次运行序列化成 OpenLineage RunEvent（START / COMPLETE / FAIL） |
 | 数据故事层 | `profile.py`, `story.py` | DataFrame 画像、逐步骤行数/Schema 追踪、导出供前端渲染的数据快照 |
 | 接口层 | `cli.py`, `api.py` | 命令行（含 `export-story`）与 FastAPI REST 接口 |
 
@@ -164,6 +165,23 @@ mask_phone = "my_package.transformers:MaskPhoneTransformer"
 - `stf export-story` 会临时开启逐步骤统计，结合 `profile.py` 的数据画像（空值率、近似 distinct、数值分位数/直方图、低中基数 Top 值、样例行）和 `story.py` 的步骤追踪，生成供作品集前端渲染的 `spark-story.json`（可附带 `benchmark.json` 与隔离区演练结果）。
 
 这些事件结构简单，后续可以替换为 OpenLineage / DataHub 等标准事件，或者落到数据库。
+
+### 7.1 OpenLineage RunEvent
+
+`lineage.format` 取 `both`（默认）或 `openlineage` 时，同一次运行还会写 `lineage/<run_id>.openlineage.jsonl`：
+
+- 一个 run 两条事件：`START`（源表已知后）和 `COMPLETE` / `FAIL`（结束，带 `error.message`）。
+- `run.runId` = `uuid5(NAMESPACE_URL, "{namespace}/{job}/{run_id}")`，与框架 run_id 可稳定互查。
+- 输入数据集 facet：`dataSource`（CSV/Parquet/JSON + 路径）、`schema`（列名/类型/可空）。
+- 输出数据集 facet：`schema`、`outputStatistics.rowCount`，outputFacet `dataQualityMetrics`（规则明细、干净行、隔离行、quarantine 路径）。
+- job facet：`jobType=BATCH`、`integration=SPARK`、`processingType=BATCH`；run facet 记录 `appName`、`master`、框架 run_id。
+- 幂等跳过的运行不写 OpenLineage 事件（没有新数据产出）。
+
+### 7.2 幂等与原子落盘
+
+- `idempotency.key`（一般来自调度变量）+ `spec_hash`（PipelineSpec 的 SHA256 前 16 位）+ `job` 三元组写入 `<runs_dir>/ledger.jsonl`。
+- 命中历史 `success` 且指纹一致 → 直接返回 `status=skipped`，不创建 SparkSession，不动 sink；配置改动会改变指纹，避免误跳过。
+- `sink.atomic_write: true` + `mode: overwrite` + 本地路径：写 `<path>.__staging__`，成功后 `shutil.move` 替换正式目录；失败时旧结果完整保留。非本地路径或其它 mode 不做此保证（如实直写）。
 
 ## 8. 性能优化点（已实现）
 

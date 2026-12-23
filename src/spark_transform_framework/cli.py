@@ -12,6 +12,7 @@ from .dag import build_plan
 from .engine import PipelineEngine
 from .errors import ConfigError, DataQualityError, FrameworkError
 from .registry import default_registry
+from .spec import IdempotencySpec
 
 
 def _print_json(data: Any) -> None:
@@ -49,6 +50,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     if args.master:
         spec.spark.master = args.master
+    if args.idempotency_key:
+        spec.idempotency = IdempotencySpec(key=args.idempotency_key)
+    if args.force:
+        if spec.idempotency is None:
+            spec.idempotency = IdempotencySpec(key="manual", strategy="rerun")
+        else:
+            spec.idempotency.strategy = "rerun"
     engine = PipelineEngine(
         runs_dir=args.runs_dir,
         lineage_dir=args.lineage_dir,
@@ -68,6 +76,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         engine.shutdown()
     if args.json:
         _print_json(result.to_dict())
+    elif result.idempotent_skip:
+        print(
+            f"SKIPPED job={result.job} run_id={result.run_id} "
+            f"previous_run_id={result.previous_run_id} rows={result.output_rows} "
+            f"reason=idempotency_key_already_completed"
+        )
     else:
         print(
             f"SUCCESS job={result.job} run_id={result.run_id} "
@@ -78,6 +92,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.output_json:
         with open(args.output_json, "w", encoding="utf-8") as handle:
             json.dump(result.to_dict(), handle, ensure_ascii=False, indent=2)
+    return 0
+
+
+def cmd_ledger(args: argparse.Namespace) -> int:
+    try:
+        spec = load_pipeline(args.config)
+    except ConfigError as exc:
+        print(f"[config error] {exc}", file=sys.stderr)
+        return 2
+    engine = PipelineEngine(runs_dir=args.runs_dir)
+    path = engine._ledger_path(spec)
+    if path is None:
+        print("no idempotency section in this pipeline; nothing to show")
+        return 0
+    entries = [e for e in engine.read_ledger(path) if e.get("job") == spec.job]
+    if args.json:
+        _print_json({"ledger_path": str(path), "entries": entries})
+        return 0
+    print(f"ledger={path}  job={spec.job}  entries={len(entries)}")
+    for entry in entries:
+        print(
+            f"  {entry.get('ts')}  key={entry.get('key'):<12} status={entry.get('status'):<8} "
+            f"run={entry.get('run_id')} rows={entry.get('output_rows')} hash={entry.get('spec_hash')}"
+        )
     return 0
 
 
@@ -133,7 +171,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--lineage-dir", help="Directory to persist lineage JSONL events")
     p_run.add_argument("--output-json", help="Write the run result to this JSON file")
     p_run.add_argument("--json", action="store_true", help="Print the full run result as JSON")
+    p_run.add_argument(
+        "--idempotency-key",
+        help="Override the pipeline idempotency key (e.g. business date) for this run",
+    )
+    p_run.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore a previous successful run with the same key and execute anyway",
+    )
     p_run.set_defaults(func=cmd_run)
+
+    p_ledger = sub.add_parser("ledger", help="Show the idempotency ledger of a pipeline")
+    p_ledger.add_argument("config")
+    p_ledger.add_argument("--runs-dir", help="Directory holding ledger.jsonl (same as run)")
+    p_ledger.add_argument("--json", action="store_true")
+    p_ledger.set_defaults(func=cmd_ledger)
 
     p_export = sub.add_parser(
         "export-story", help="Run a pipeline and export a JSON data-story snapshot for visualization"

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,13 +18,28 @@ from pyspark.sql import DataFrame, SparkSession
 from .context import TransformContext
 from .dag import ExecutionPlan, build_plan
 from .errors import ConfigError, DataQualityError, ExecutionError, FrameworkError
+from .lineage import build_run_events
 from .quality import QualityReport, evaluate_quality
 from .registry import TransformerRegistry, default_registry
 from .spec import PipelineSpec, SinkSpec, SourceSpec
 
+STAGING_SUFFIX = ".__staging__"
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _spec_hash(spec: PipelineSpec) -> str:
+    """Stable fingerprint of the pipeline definition, used for重跑判定."""
+    payload = json.dumps(
+        spec.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, default=str
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _is_local_path(path: str) -> bool:
+    return "://" not in path
 
 
 def _schema_to_list(schema: Any) -> list[dict[str, str]]:
@@ -107,6 +124,9 @@ class RunResult:
     quarantine_path: str | None = None
     error: str | None = None
     lineage: list[dict[str, Any]] = field(default_factory=list)
+    spec_hash: str | None = None
+    idempotent_skip: bool = False
+    previous_run_id: str | None = None
 
     def to_dict(self, *, include_lineage: bool = True) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -123,7 +143,11 @@ class RunResult:
             "steps": [step.to_dict() for step in self.steps],
             "quality": self.quality,
             "quarantine_path": self.quarantine_path,
+            "spec_hash": self.spec_hash,
+            "idempotent_skip": self.idempotent_skip,
         }
+        if self.previous_run_id:
+            data["previous_run_id"] = self.previous_run_id
         if self.error:
             data["error"] = self.error
         if include_lineage:
@@ -219,8 +243,17 @@ class PipelineEngine:
         raise ConfigError(f"unsupported source type: {source.type}")
 
     def _write_sink(self, spark: SparkSession, df: DataFrame, sink: SinkSpec) -> None:
-        writer = df.write.options(**self._stringify_options(sink.options))
         mode = sink.mode
+        # 原子落盘：先写 staging，再整体替换正式目录。只有 overwrite + 本地路径才成立，
+        # 其他情况直接写，避免给出一个"看起来原子其实不是"的保证。
+        atomic = sink.atomic_write and mode == "overwrite" and _is_local_path(sink.path)
+        target = sink.path + STAGING_SUFFIX if atomic else sink.path
+        if atomic:
+            staging = Path(target)
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+
+        writer = df.write.options(**self._stringify_options(sink.options))
         previous_overwrite_mode: str | None = None
         if mode == "overwrite_partitions":
             try:
@@ -234,11 +267,17 @@ class PipelineEngine:
         if sink.partition_by:
             writer = writer.partitionBy(*sink.partition_by)
         try:
-            writer.format(sink.type).save(sink.path)
+            writer.format(sink.type).save(target)
         finally:
             if mode == "overwrite_partitions":
                 if previous_overwrite_mode is not None:
                     spark.conf.set("spark.sql.sources.partitionOverwriteMode", previous_overwrite_mode)
+
+        if atomic:
+            final = Path(sink.path)
+            if final.exists():
+                shutil.rmtree(final, ignore_errors=True)
+            shutil.move(target, sink.path)
 
     def _write_quarantine(self, df: DataFrame, spec: PipelineSpec) -> str | None:
         path = spec.quality.quarantine_path
@@ -253,18 +292,91 @@ class PipelineEngine:
     # ------------------------------------------------------------------
     # Persistence of run records / lineage
     # ------------------------------------------------------------------
-    def _persist(self, result: RunResult) -> None:
+    def _persist(self, result: RunResult, spec: PipelineSpec | None = None) -> None:
         if self.runs_dir:
             self.runs_dir.mkdir(parents=True, exist_ok=True)
             (self.runs_dir / f"{result.run_id}.json").write_text(
                 json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
             )
-        if self.lineage_dir and result.lineage:
-            self.lineage_dir.mkdir(parents=True, exist_ok=True)
+        if not self.lineage_dir:
+            return
+        formats = spec.lineage.format if spec is not None else "internal"
+        self.lineage_dir.mkdir(parents=True, exist_ok=True)
+        if result.lineage and formats in {"internal", "both"}:
             target = self.lineage_dir / f"{result.run_id}.jsonl"
             with target.open("w", encoding="utf-8") as handle:
                 for event in result.lineage:
                     handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+        if spec is not None and formats in {"openlineage", "both"} and not result.idempotent_skip:
+            # 幂等跳过没有产生新数据，不对外发 OpenLineage 事件，避免平台误以为表被刷新。
+            events = build_run_events(spec, result, namespace=spec.lineage.namespace)
+            ol_target = self.lineage_dir / f"{result.run_id}.openlineage.jsonl"
+            with ol_target.open("w", encoding="utf-8") as handle:
+                for event in events:
+                    handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    # ------------------------------------------------------------------
+    # Idempotency ledger
+    # ------------------------------------------------------------------
+    def _ledger_path(self, spec: PipelineSpec) -> Path | None:
+        if spec.idempotency is None:
+            return None
+        if spec.idempotency.ledger_path:
+            return Path(spec.idempotency.ledger_path)
+        if self.runs_dir:
+            return self.runs_dir / "ledger.jsonl"
+        return Path("data") / "ledger.jsonl"
+
+    @staticmethod
+    def read_ledger(path: str | Path) -> list[dict[str, Any]]:
+        target = Path(path)
+        if not target.exists():
+            return []
+        entries: list[dict[str, Any]] = []
+        for line in target.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return entries
+
+    def _find_successful_run(self, spec: PipelineSpec, spec_hash: str) -> dict[str, Any] | None:
+        assert spec.idempotency is not None
+        path = self._ledger_path(spec)
+        if path is None:
+            return None
+        for entry in reversed(self.read_ledger(path)):
+            if (
+                entry.get("job") == spec.job
+                and entry.get("key") == spec.idempotency.key
+                and entry.get("status") == "success"
+                and entry.get("spec_hash") == spec_hash
+            ):
+                return entry
+        return None
+
+    def _append_ledger(self, spec: PipelineSpec, result: RunResult) -> None:
+        if spec.idempotency is None:
+            return
+        path = self._ledger_path(spec)
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": result.finished_at or _now_iso(),
+            "job": spec.job,
+            "key": spec.idempotency.key,
+            "spec_hash": result.spec_hash,
+            "run_id": result.run_id,
+            "status": result.status,
+            "output_rows": result.output_rows,
+            "sink_path": result.sink_path,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     # ------------------------------------------------------------------
     # Run
@@ -278,6 +390,29 @@ class PipelineEngine:
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
         plan = self.validate(spec)
         collect_stats = spec.spark.collect_step_stats
+        spec_hash = _spec_hash(spec)
+
+        # 幂等：同一 job + 同一幂等键 + 同一份配置已经成功过，就直接跳过，不启动 Spark、
+        # 不碰 sink。这样调度系统的重试语义是"重试同一批次"而不是"再追加一遍数据"。
+        if spec.idempotency is not None and spec.idempotency.strategy == "skip":
+            previous = self._find_successful_run(spec, spec_hash)
+            if previous is not None:
+                skipped = RunResult(
+                    run_id=run_id,
+                    job=spec.job,
+                    status="skipped",
+                    started_at=started_at,
+                    finished_at=_now_iso(),
+                    duration_ms=int((time.perf_counter() - start_time) * 1000),
+                    output=plan.output,
+                    output_rows=previous.get("output_rows"),
+                    sink_path=previous.get("sink_path"),
+                    spec_hash=spec_hash,
+                    idempotent_skip=True,
+                    previous_run_id=previous.get("run_id"),
+                )
+                self._persist(skipped, spec)
+                return skipped
 
         source_metrics: list[SourceRunMetric] = []
         node_rows: dict[str, int] = {}
@@ -292,8 +427,8 @@ class PipelineEngine:
             finished_at="",
             duration_ms=0,
             output=plan.output,
+            spec_hash=spec_hash,
         )
-        sink_started = 0.0
         try:
             spark = self._get_spark(spec)
             self._apply_spark_config(spark, spec)
@@ -469,7 +604,8 @@ class PipelineEngine:
             result.status = "success"
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
-            self._persist(result)
+            self._persist(result, spec)
+            self._append_ledger(spec, result)
             return result
         except DataQualityError as exc:
             result.status = "failed"
@@ -481,7 +617,8 @@ class PipelineEngine:
             result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
-            self._persist(result)
+            self._persist(result, spec)
+            self._append_ledger(spec, result)
             raise
         except FrameworkError as exc:
             result.status = "failed"
@@ -491,7 +628,8 @@ class PipelineEngine:
             result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
-            self._persist(result)
+            self._persist(result, spec)
+            self._append_ledger(spec, result)
             raise
         except Exception as exc:  # noqa: BLE001
             result.status = "failed"
@@ -501,7 +639,8 @@ class PipelineEngine:
             result.sources = source_metrics
             result.steps = step_metrics
             result.lineage = lineage
-            self._persist(result)
+            self._persist(result, spec)
+            self._append_ledger(spec, result)
             raise ExecutionError(result.error) from exc
         finally:
             for df in cached_dfs:

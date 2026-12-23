@@ -7,6 +7,8 @@ feedback instead of failing midway through a cluster job.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -315,6 +317,84 @@ class LimitTransformer(Transformer):
         return df.limit(params.n)
 
 
+# ---------------------------------------------------------------------------
+# sql: full Spark SQL statements (not just expressions)
+# ---------------------------------------------------------------------------
+class SqlParams(_StrictParams):
+    query: str | None = Field(
+        default=None,
+        description="SQL 文本；可用多条语句，用分号分隔，最后一条必须返回结果集",
+    )
+    sql_file: str | None = Field(default=None, description="从 .sql 文件读取，语义同 query")
+    views: dict[str, str] = Field(
+        default_factory=dict,
+        description="额外视图：视图名 -> 输入别名/上游 step id",
+    )
+
+    @model_validator(mode="after")
+    def _check_sql_source(self) -> "SqlParams":
+        if bool(self.query) == bool(self.sql_file):
+            raise ValueError("exactly one of 'query' or 'sql_file' must be provided")
+        return self
+
+    @model_validator(mode="after")
+    def _check_view_names(self) -> "SqlParams":
+        for view in self.views:
+            if not _VIEW_RE.match(view):
+                raise ValueError(f"view name {view!r} is invalid; use letters, digits and underscore")
+        return self
+
+
+_VIEW_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _split_sql_statements(text: str) -> list[str]:
+    """Split on ';' after dropping '--' comment lines (good enough for pipeline SQL)."""
+    body = "\n".join(line for line in text.splitlines() if not line.strip().startswith("--"))
+    return [statement.strip() for statement in body.split(";") if statement.strip()]
+
+
+class SqlTransformer(Transformer):
+    """执行整段 Spark SQL：把上游输入注册成临时视图，再跑 SQL（支持多语句，最后一条返回结果）。"""
+
+    name = "sql"
+    params_model = SqlParams
+
+    def transform(self, inputs: dict[str, Any], params: SqlParams, ctx: TransformContext) -> Any:
+        spark = ctx.spark
+        if spark is None:
+            raise ConfigError(f"step {ctx.step_id!r} (sql) requires an active SparkSession")
+
+        text = params.query
+        if text is None:
+            path = Path(params.sql_file).expanduser()
+            if not path.is_absolute():
+                path = Path.cwd() / path
+            if not path.exists():
+                raise ConfigError(f"step {ctx.step_id!r} (sql): sql_file not found: {path}")
+            text = path.read_text(encoding="utf-8")
+
+        statements = _split_sql_statements(text)
+        if not statements:
+            raise ConfigError(f"step {ctx.step_id!r} (sql): no SQL statements found")
+
+        for name, df in inputs.items():
+            df.createOrReplaceTempView(name)
+        if len(inputs) == 1:
+            next(iter(inputs.values())).createOrReplaceTempView("input")
+        for view, source in params.views.items():
+            if source not in inputs:
+                raise ConfigError(
+                    f"step {ctx.step_id!r} (sql): view {view!r} references unknown input {source!r}; "
+                    f"available inputs: {', '.join(inputs)}"
+                )
+            inputs[source].createOrReplaceTempView(view)
+
+        for statement in statements[:-1]:
+            spark.sql(statement)
+        return spark.sql(statements[-1])
+
+
 BUILTIN_TRANSFORMERS: dict[str, type[Transformer]] = {
     "filter": FilterTransformer,
     "select": SelectTransformer,
@@ -327,4 +407,5 @@ BUILTIN_TRANSFORMERS: dict[str, type[Transformer]] = {
     "aggregate": AggregateTransformer,
     "repartition": RepartitionTransformer,
     "limit": LimitTransformer,
+    "sql": SqlTransformer,
 }

@@ -55,6 +55,39 @@ class SinkSpec(BaseModel):
     mode: Literal["overwrite", "append", "error", "ignore", "overwrite_partitions"] = "overwrite"
     partition_by: list[str] = Field(default_factory=list)
     options: dict[str, Any] = Field(default_factory=dict)
+    # 原子落盘：先写同级 __staging__ 目录，成功后再替换正式目录，失败时正式目录保持上一次的完整结果。
+    atomic_write: bool = Field(
+        default=False,
+        description="write to a sibling __staging__ path first, then swap (overwrite mode, local paths)",
+    )
+
+
+class IdempotencySpec(BaseModel):
+    """重跑语义：同一个幂等键 + 同一份配置，第二次提交直接跳过（或强制重跑）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(
+        min_length=1,
+        description="幂等键，通常来自调度系统（业务日期、批次号），支持 ${ENV} 插值",
+    )
+    strategy: Literal["skip", "rerun"] = Field(
+        default="skip",
+        description="skip: 已成功的同键运行不再执行；rerun: 只记录键，不做跳过",
+    )
+    ledger_path: str | None = Field(
+        default=None,
+        description="运行台账路径，默认 <runs_dir>/ledger.jsonl",
+    )
+
+
+class LineageSpec(BaseModel):
+    """血缘输出格式。internal 为框架自有 JSONL，openlineage 为 OpenLineage RunEvent。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["internal", "openlineage", "both"] = "both"
+    namespace: str = Field(default="stf.batch", min_length=1)
 
 
 class StepSpec(BaseModel):
@@ -135,6 +168,8 @@ class PipelineSpec(BaseModel):
     output: str | None = None
     quality: QualitySpec = Field(default_factory=QualitySpec)
     sink: SinkSpec
+    idempotency: IdempotencySpec | None = None
+    lineage: LineageSpec = Field(default_factory=LineageSpec)
 
     @field_validator("job")
     @classmethod
