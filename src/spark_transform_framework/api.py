@@ -46,9 +46,9 @@ def create_app(
 ) -> FastAPI:
     app_engine = engine or PipelineEngine(registry=registry or default_registry())
     app = FastAPI(
-        title="Spark Transform Framework API",
+        title="Spark 批数据处理转换框架 API（Spark Batch Data Transformation Framework）",
         version=__version__,
-        description="Declarative PySpark batch transformation framework — validate, run and inspect pipelines.",
+        description="Spark 批数据处理转换框架：声明式 PySpark 批量数据转换 —— 校验配置、执行流水线、查看运行与血缘。",
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
     )
@@ -62,7 +62,7 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "spark-transform-framework", "version": __version__}
+        return {"status": "ok", "service": "spark-batch-data-transformation-framework", "version": __version__}
 
     @app.get("/api/transforms")
     async def list_transforms(_: None = Depends(require_key)) -> dict[str, Any]:

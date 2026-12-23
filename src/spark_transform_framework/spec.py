@@ -18,7 +18,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 class SparkConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    app_name: str = "spark-transform-framework"
+    app_name: str = "spark-batch-data-transformation-framework"
     master: str | None = None
     shuffle_partitions: int | None = Field(default=None, ge=1)
     conf: dict[str, str] = Field(default_factory=dict)

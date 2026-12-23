@@ -72,7 +72,7 @@ partial.groupBy("merchant_id").agg(F.sum("txn_cnt"), F.sum("total_amount"))
 ## 4. 复现
 
 ```powershell
-cd E:\hyc\projects\spark-transform-framework
+cd E:\hyc\projects\spark-batch-data-transformation-framework
 . .\.venv\Scripts\Activate.ps1
 python benchmark\benchmark_skew.py --scale 50 --iterations 3
 ```
@@ -86,4 +86,4 @@ python benchmark\benchmark_skew.py --scale 50 --iterations 3
 ## 5. 已知实验限制
 
 - 这是单机 `local[4]` 实验，不等价于多节点集群；分布式环境中的网络、磁盘和调度开销可能改变具体数值。
-- 结果反映的是本数据集本机上的相对趋势；面试时建议说明环境、数据规模和测量方式，不把本地结果夸大成生产数字。
+- 结果反映的是本数据集本机上的相对趋势；引用时应同时说明执行环境、数据规模和测量方式，不把本地结果夸大成生产数字。

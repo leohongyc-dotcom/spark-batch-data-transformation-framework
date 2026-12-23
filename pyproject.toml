@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "spark-transform-framework"
+name = "spark-batch-data-transformation-framework"
 version = "0.1.0"
-description = "Config-driven, pluggable batch data transformation framework on PySpark"
+description = "Spark 批数据处理转换框架 — config-driven, pluggable batch data transformation framework on PySpark"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

@@ -114,7 +114,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="stf", description="Spark Transform Framework — config-driven batch data transformation"
+        prog="stf", description="Spark 批数据处理转换框架 — config-driven batch data transformation"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -1,10 +1,12 @@
-# Spark Transform Framework
+# Spark 批数据处理转换框架（Spark Batch Data Transformation Framework）
 
 一个面向 **Spark 批量数据转换** 的配置驱动、可扩展框架参考实现：用一份 YAML/JSON 描述数据源、转换步骤、数据质量规则和输出，把清洗、去重、字段转换、Join、聚合、质量校验和运行指标从重复的脚本里抽离出来，变成可复用、可测试、可扩展的组件。
 
+> 名称：中文名 **Spark 批数据处理转换框架**，英文名 **Spark Batch Data Transformation Framework**；命令行入口 `stf`，Python 导入包名 `spark_transform_framework`。
+>
 > 定位：**批量处理（Batch）**，不包含流式计算。示例数据全部是合成银行数据，不含任何真实客户信息。
 >
-> 代码仓库：<https://github.com/leohongyc-dotcom/spark-transform-framework>（GitHub Actions CI 已通过）
+> 代码仓库：<https://github.com/leohongyc-dotcom/spark-batch-data-transformation-framework>（GitHub Actions CI 已通过）
 
 ## 为什么做这个框架
 
@@ -67,7 +69,7 @@ Sink 写入 + 运行指标 + 血缘事件 + REST API / CLI
 环境要求：Python 3.10+、Java 17（PySpark 3.5.x）。Windows 本地还需要 `winutils` 和 `HADOOP_HOME`（参见 `docs/architecture.md` 的环境说明）。
 
 ```powershell
-cd E:\hyc\projects\spark-transform-framework
+cd E:\hyc\projects\spark-batch-data-transformation-framework
 python -m venv .venv
 . .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
@@ -96,7 +98,7 @@ stf export-story configs\bank_txn_summary.yaml --output spark-story.json `
 Windows 下如果已经配置了 PySpark 环境（`JAVA_HOME`、`HADOOP_HOME`、`PYSPARK_PYTHON`），也可以直接使用已有虚拟环境，只需把项目 `src` 加入 `PYTHONPATH`：
 
 ```powershell
-$env:PYTHONPATH = "E:\hyc\projects\spark-transform-framework\src"
+$env:PYTHONPATH = "E:\hyc\projects\spark-batch-data-transformation-framework\src"
 python -m spark_transform_framework validate configs\bank_txn_summary.yaml
 ```
 
@@ -278,7 +280,7 @@ class MaskPhoneTransformer(Transformer):
 ## 项目结构
 
 ```text
-spark-transform-framework/
+spark-batch-data-transformation-framework/
 ├── configs/bank_txn_summary.yaml   # 示例配置：合成银行交易批量流水线
 ├── data/bank_demo/                 # 合成银行演示数据（非真实数据）
 ├── benchmark/benchmark_skew.py     # 可重复性能实验脚本

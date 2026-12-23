@@ -29,7 +29,7 @@ from .errors import DataQualityError, ExecutionError, FrameworkError
 from .profile import profile_dataframe, rows_to_records
 from .spec import PipelineSpec, StepSpec
 
-_REPO_URL = "https://github.com/leohongyc-dotcom/spark-transform-framework"
+_REPO_URL = "https://github.com/leohongyc-dotcom/spark-batch-data-transformation-framework"
 
 _TRANSFORMER_LABELS = {
     "filter": "过滤",
@@ -345,7 +345,7 @@ def build_story_from_spec(
         "schema_version": "1.0",
         "generated_at": _now_iso(),
         "project": {
-            "name": "Spark Transform Framework",
+            "name": "Spark 批数据处理转换框架",
             "repository": _REPO_URL,
             "commit": commit,
         },
