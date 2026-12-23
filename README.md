@@ -110,6 +110,27 @@ $env:PYTHONPATH = "E:\hyc\projects\spark-batch-data-transformation-framework\src
 python -m spark_transform_framework validate configs\bank_txn_summary.yaml
 ```
 
+### 实时运行演示台（`demo/live`）
+
+把真实执行过程推到浏览器上：引擎通过 `PipelineEngine(event_hook=...)` 抛出结构化事件（`run_start`、`source_loaded`、`step_start/completed`、`quality_checked`、`sink_written`、`run_skipped`、`run_finished`），演示服务用 SSE 转发，页面上能看到 DAG 节点逐个点亮、每一步行数与耗时、质量规则结果和幂等台账。
+
+```powershell
+# 双击或执行：自动设好环境变量、启动服务并打开浏览器
+.\demo\live\start.ps1
+# 打开 http://127.0.0.1:8777
+```
+
+页面上的四个动作正好覆盖框架的重跑语义：
+
+| 动作 | 结果 |
+| --- | --- |
+| 运行一次 | 真实跑 4 个 step，输出 3913 行，写 parquet + 血缘 + 台账 |
+| 同 key 再跑 | 幂等命中，1ms 内 `skipped`，不启动 Spark、不碰 sink、不发 OpenLineage |
+| 强制重跑 | 同 key 但 `strategy=rerun`，复用同一个 SparkSession，约 5-6 秒 |
+| 重置演示数据 | 删掉 `data/demo_live/`（仅演示目录），回到空台账 |
+
+演示流水线配置见 [`configs/demo_live.yaml`](configs/demo_live.yaml)，产物与台账落在 `data/demo_live/`（已 gitignore）。
+
 ### 在 IDE 里打开（PyCharm / IntelliJ IDEA + Python 插件）
 
 本地已生成 `.idea` 配置（不入库），导入后通常无需手工设置：

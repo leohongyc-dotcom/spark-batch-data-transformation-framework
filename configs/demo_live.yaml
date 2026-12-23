@@ -1,0 +1,81 @@
+job: demo_live_txn
+description: 实时演示用流水线：清洗 → 关联维表 → 商户日汇总，带质量校验、幂等重跑与原子落盘
+spark:
+  app_name: demo_live_txn
+  master: local[2]
+  shuffle_partitions: 4
+  log_level: WARN
+  # 实时演示需要每步行数/schema，生产大作业应关闭
+  collect_step_stats: true
+  conf:
+    spark.sql.adaptive.enabled: "true"
+    spark.sql.adaptive.skewJoin.enabled: "true"
+    spark.sql.adaptive.coalescePartitions.enabled: "true"
+lineage:
+  format: both
+  namespace: demo.stf.batch
+idempotency:
+  key: "${BIZ_DATE:-2026-12-01}"
+  strategy: skip
+sources:
+  txn:
+    type: csv
+    path: ../data/bank_demo/dwd_txn.csv
+    options: { header: true, inferSchema: true }
+  merchants:
+    type: csv
+    path: ../data/bank_demo/merchants.csv
+    options: { header: true, inferSchema: true }
+transform:
+  - id: txn_clean
+    type: sql
+    input: txn
+    query: |
+      SELECT txn_id, account_id, cust_id, branch_id, merchant_id, dt,
+             CAST(amount AS DECIMAL(12, 2)) AS amount, txn_ts, status
+      FROM (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY txn_ts DESC) AS rn
+        FROM txn
+        WHERE status = 'SUCCESS' AND amount IS NOT NULL
+      )
+      WHERE rn = 1 AND amount > 0
+  - id: txn_enriched
+    type: sql
+    inputs: [txn_clean, merchants]
+    views:
+      dim_merchant: merchants
+    query: |
+      SELECT t.dt, t.txn_id, t.cust_id, t.merchant_id,
+             m.merchant_name, m.category, m.city, t.amount
+      FROM txn_clean t
+      LEFT JOIN dim_merchant m ON t.merchant_id = m.merchant_id
+  - id: merchant_daily
+    type: sql
+    input: txn_enriched
+    query: |
+      SELECT dt, merchant_id, merchant_name, category, city,
+             COUNT(*) AS txn_cnt,
+             SUM(amount) AS total_amount,
+             AVG(amount) AS avg_amount,
+             COUNT(DISTINCT cust_id) AS cust_cnt
+      FROM txn_enriched
+      GROUP BY dt, merchant_id, merchant_name, category, city
+  - id: final_select
+    type: select
+    input: merchant_daily
+    columns: [dt, merchant_id, merchant_name, category, txn_cnt, total_amount, avg_amount, cust_cnt]
+quality:
+  quarantine_path: ../data/demo_live/quarantine
+  quarantine_format: parquet
+  fail_on_error: true
+  rules:
+    - { id: required_columns, type: not_null, columns: [dt, merchant_id, txn_cnt], severity: error }
+    - { id: unique_merchant_day, type: unique, columns: [dt, merchant_id], severity: error }
+    - { id: positive_total, type: expression, condition: "total_amount > 0", severity: error }
+    - { id: txn_count_range, type: range, column: txn_cnt, min: 1, severity: warn }
+sink:
+  type: parquet
+  path: ../data/demo_live/merchant_daily
+  mode: overwrite
+  partition_by: [dt]
+  atomic_write: true

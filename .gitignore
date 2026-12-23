@@ -18,6 +18,7 @@ data/processed/
 data/scaled/
 data/runs/
 data/lineage/
+data/demo_live/
 benchmark/eventlogs/
 runs/
 logs/

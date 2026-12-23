@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spark 批处理框架 · 实时运行演示台</title>
+<style>
+  :root{
+    --bg:#080c11;--panel:#111922;--panel2:#0d141c;--line:#1f2b3a;--line2:#2c3d52;
+    --tx:#e6edf3;--tx2:#9db0c6;--tx3:#67798f;
+    --blue:#4c9aff;--green:#3fb950;--amber:#d29922;--red:#f85149;--purple:#a371f7;
+    --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace;
+    --sans:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(900px 500px at 12% -10%,#132234 0,transparent 60%),var(--bg);
+    color:var(--tx);font-family:var(--sans);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+
+  header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);
+    background:rgba(13,20,28,.7);backdrop-filter:blur(6px)}
+  .logo{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--blue),var(--green));
+    display:grid;place-items:center;font-family:var(--mono);font-size:11px;font-weight:700;color:#07111b}
+  h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.2px}
+  .cfg{font-family:var(--mono);font-size:11px;color:var(--tx3);border:1px solid var(--line);
+    border-radius:6px;padding:3px 8px;background:#0b1219}
+  .sp{flex:1}
+  .pill{font-family:var(--mono);font-size:11.5px;padding:4px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--tx2)}
+  .pill.run{color:#9cc7ff;border-color:#1f4a78;background:#0d1c2b;animation:pulse 1.6s infinite}
+  .pill.ok{color:#8fe1a1;border-color:#1e4630;background:#0d1c14}
+  .pill.skip{color:#e8c463;border-color:#4a3a10;background:#1c1608}
+  .pill.bad{color:#ff9d97;border-color:#5a2422;background:#1e0f0e}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+  .timer{font-family:var(--mono);font-size:12px;color:var(--tx2);min-width:64px;text-align:right}
+
+  button{font-family:var(--sans);font-size:12.5px;border-radius:8px;padding:7px 13px;cursor:pointer;
+    border:1px solid #24507a;background:#16324f;color:#eaf2ff;transition:.15s}
+  button:hover{background:#1c3d61;border-color:#2f6396}
+  button.ghost{background:transparent;border-color:var(--line2);color:var(--tx2)}
+  button.ghost:hover{color:var(--tx);border-color:var(--tx3)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+
+  main{flex:1;display:grid;grid-template-columns:1.02fr 1fr;grid-template-rows:auto 1fr;gap:12px;padding:12px 16px;min-height:0}
+  .kpis{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+  .kpi{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
+    border-radius:11px;padding:9px 13px}
+  .kpi .lb{font-size:10.5px;color:var(--tx3);letter-spacing:.4px}
+  .kpi .vl{font-family:var(--mono);font-size:19px;margin-top:3px;color:var(--tx)}
+  .kpi .vl small{font-size:11px;color:var(--tx3);margin-left:3px}
+
+  .col{display:flex;flex-direction:column;min-height:0;gap:10px}
+  .box{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
+    border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .box > .hd{display:flex;align-items:center;gap:8px;padding:9px 13px;border-bottom:1px solid var(--line);
+    font-size:12px;color:var(--tx2);font-weight:600}
+  .box > .hd .t2{font-family:var(--mono);font-size:10.5px;color:var(--tx3);font-weight:400}
+  .box > .bd{padding:11px 13px;overflow:auto;min-height:0;flex:1}
+
+  /* 流水线节点 */
+  .pipe{display:flex;flex-direction:column;gap:0}
+  .nrow{display:grid;grid-template-columns:26px 1fr auto;gap:10px;align-items:center;position:relative;padding:7px 0}
+  .nrow:not(:last-child)::after{content:'';position:absolute;left:12px;top:34px;bottom:-3px;width:2px;background:var(--line)}
+  .nrow.done:not(:last-child)::after{background:#1e4630}
+  .ndot{width:26px;height:26px;border-radius:50%;border:2px solid var(--line2);background:#0b1219;
+    display:grid;place-items:center;font-family:var(--mono);font-size:10px;color:var(--tx3);z-index:1}
+  .nrow.running .ndot{border-color:var(--blue);color:#9cc7ff;box-shadow:0 0 0 4px rgba(76,154,255,.15);animation:pulse 1.2s infinite}
+  .nrow.done .ndot{border-color:#2f7d4a;background:#0d2318;color:#8fe1a1}
+  .nrow.fail .ndot{border-color:#8d3733;background:#220f0e;color:#ff9d97}
+  .nt{font-size:12.5px;line-height:1.35}
+  .nt .kind{font-family:var(--mono);font-size:9.5px;padding:1px 6px;border-radius:4px;border:1px solid var(--line2);
+    color:var(--tx3);margin-right:7px;vertical-align:1px}
+  .nt .kind.src{color:#9cc7ff;border-color:#1f4a78}
+  .nt .kind.stp{color:#c9a6ff;border-color:#3a2a5c}
+  .nt .kind.q{color:#e8c463;border-color:#4a3a10}
+  .nt .kind.sk{color:#8fe1a1;border-color:#1e4630}
+  .nt .ty{font-family:var(--mono);font-size:10.5px;color:var(--tx3);margin-left:6px}
+  .nm{font-family:var(--mono);font-size:11px;color:var(--tx3);text-align:right;white-space:nowrap}
+  .nm b{color:var(--tx2);font-weight:500}
+  .nm .ms{color:var(--tx3)}
+
+  /* 控制台 */
+  #log{font-family:var(--mono);font-size:11.4px;line-height:1.75;white-space:pre-wrap;word-break:break-all}
+  #log .ln{display:block}
+  #log .ts{color:#4a5c72;margin-right:6px}
+  #log .k-t{color:#8fb7e8}
+  #log .k-s{color:#8fe1a1}
+  #log .k-w{color:#e8c463}
+  #log .k-e{color:#ff9d97}
+  #log .k-d{color:#6d7f95}
+  #log .cursor{display:inline-block;width:6px;height:11px;background:var(--blue);animation:pulse 1s infinite}
+
+  /* 底部 */
+  .bottom{grid-column:1/-1;display:grid;grid-template-columns:1.1fr 1fr 1.2fr;gap:10px;min-height:0}
+  table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:10.8px}
+  th{text-align:left;color:var(--tx3);font-weight:400;padding:3px 6px;border-bottom:1px solid var(--line)}
+  td{padding:4px 6px;border-bottom:1px solid #141f2b;color:var(--tx2)}
+  td.ok{color:#8fe1a1}td.sk{color:#e8c463}td.bad{color:#ff9d97}
+  .rulerow{display:grid;grid-template-columns:1fr auto;gap:8px;font-size:11.5px;padding:4px 0;color:var(--tx2)}
+  .rulerow .st{font-family:var(--mono);font-size:10.5px}
+  .rulerow .st.ok{color:#8fe1a1}.rulerow .st.warn{color:#e8c463}.rulerow .st.err{color:#ff9d97}
+  .pathline{font-family:var(--mono);font-size:10.8px;color:var(--tx3);padding:2px 0;word-break:break-all}
+  .pathline b{color:var(--tx2);font-weight:400}
+  .now{grid-column:1/-1;font-size:12.5px;color:var(--tx2);background:#0d1721;border:1px solid var(--line);
+    border-left:3px solid var(--blue);border-radius:0 9px 9px 0;padding:7px 13px;font-family:var(--mono)}
+  @media (max-width:1080px){
+    main{grid-template-columns:1fr;overflow:auto}
+    .bottom{grid-template-columns:1fr}
+    .kpis{grid-template-columns:repeat(3,1fr)}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">SF</div>
+  <h1>实时运行演示台</h1>
+  <span class="cfg" id="cfgPath">configs/demo_live.yaml</span>
+  <span class="sp"></span>
+  <span class="timer" id="timer">—</span>
+  <span class="pill" id="status">待运行</span>
+  <button id="btnRun">▶ 运行</button>
+  <button class="ghost" id="btnAgain">同 key 再跑一次</button>
+  <button class="ghost" id="btnForce">强制重跑</button>
+  <button class="ghost" id="btnReset">重置演示数据</button>
+</header>
+
+<main>
+  <div class="kpis">
+    <div class="kpi"><div class="lb">输出行数</div><div class="vl" id="kRows">—</div></div>
+    <div class="kpi"><div class="lb">总耗时</div><div class="vl" id="kDur">—</div></div>
+    <div class="kpi"><div class="lb">已完成步骤</div><div class="vl" id="kSteps">0<small>步</small></div></div>
+    <div class="kpi"><div class="lb">隔离行数</div><div class="vl" id="kQuar">—</div></div>
+    <div class="kpi"><div class="lb">质量规则通过</div><div class="vl" id="kRules">—</div></div>
+  </div>
+
+  <div class="now" id="now">等待开始 —— 点右上角「运行」，会真实启动一个 PySpark 作业。</div>
+
+  <div class="col">
+    <div class="box" style="flex:1">
+      <div class="hd">执行流水线 <span class="t2" id="pipeMeta">读取配置中…</span></div>
+      <div class="bd"><div class="pipe" id="pipe"></div></div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="box" style="flex:1">
+      <div class="hd">实时事件流 <span class="t2">engine event_hook → SSE</span></div>
+      <div class="bd"><div id="log"><span class="ln k-d">// 等待运行…</span></div></div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="box">
+      <div class="hd">幂等台账 <span class="t2">ledger.jsonl</span></div>
+      <div class="bd">
+        <table>
+          <thead><tr><th>key</th><th>status</th><th>rows</th><th>hash</th></tr></thead>
+          <tbody id="ledger"><tr><td colspan="4" style="color:#67798f">暂无记录</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="box">
+      <div class="hd">质量规则 <span class="t2">quality.rules</span></div>
+      <div class="bd" id="rules"><div style="color:#67798f;font-size:11.5px">运行后显示每条规则的违规数</div></div>
+    </div>
+    <div class="box">
+      <div class="hd">产物与血缘 <span class="t2">sink / runs / lineage</span></div>
+      <div class="bd" id="paths"><div style="color:#67798f;font-size:11.5px">运行后显示落盘位置</div></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => (n === null || n === undefined) ? '—' : Number(n).toLocaleString('en-US');
+const STATE = { plan: null, running: false, t0: 0, timer: null, stepDone: 0, stepTotal: 0 };
+const NODES = {};
+
+/* ---------------- 初始化：读取计划 ---------------- */
+async function loadPlan(){
+  const r = await fetch('/api/plan');
+  const data = await r.json();
+  STATE.plan = data;
+  $('cfgPath').textContent = data.config_path;
+  $('pipeMeta').textContent = `${data.spark.app_name} · ${data.spark.master} · ${data.plan.steps.length} steps`;
+  buildPipe(data);
+  refreshLedger();
+  log('d', `已加载配置 ${data.config_path}：${data.plan.steps.length} 个 step，sink=${data.sink.path}`);
+}
+
+function buildPipe(data){
+  const host = $('pipe');
+  host.innerHTML = '';
+  Object.keys(NODES).forEach(k => delete NODES[k]);
+
+  Object.entries(data.plan.sources).forEach(([name, s]) => {
+    addNode(name, 'src', 'source', name, s.type, host);
+  });
+  data.plan.steps.forEach(s => {
+    addNode(s.id, 'stp', 'transform', s.id, s.type, host);
+  });
+  addNode('__quality', 'q', 'quality', 'quality checks', `${data.quality.rules.length} rules`, host);
+  addNode('__sink', 'sk', 'sink', 'sink', `${data.sink.type}${data.sink.partition_by.length ? ' · partition_by ' + data.sink.partition_by.join(',') : ''}`, host);
+}
+
+function addNode(key, kindCls, kindText, title, type, host){
+  const row = document.createElement('div');
+  row.className = 'nrow';
+  row.id = 'n-' + key;
+  row.innerHTML = `<div class="ndot">·</div>
+    <div class="nt"><span class="kind ${kindCls}">${kindText}</span>${title}<span class="ty">${type || ''}</span></div>
+    <div class="nm" id="m-${key}">—</div>`;
+  host.appendChild(row);
+  NODES[key] = row;
+}
+
+function setNode(key, state, meta){
+  const row = NODES[key];
+  if(!row) return;
+  row.classList.remove('pending','running','done','fail');
+  row.classList.add(state);
+  const dot = row.querySelector('.ndot');
+  dot.textContent = state === 'done' ? '✓' : state === 'fail' ? '!' : state === 'running' ? '▶' : '·';
+  if(meta !== undefined) $('m-' + key).innerHTML = meta;
+}
+
+/* ---------------- 日志 ---------------- */
+function log(kind, text){
+  const box = $('log');
+  const line = document.createElement('span');
+  line.className = 'ln';
+  const ts = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  line.innerHTML = `<span class="ts">${ts}</span><span class="k-${kind}">${text}</span>`;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+function clearLog(){ $('log').innerHTML = ''; }
+
+/* ---------------- 状态与计时 ---------------- */
+function setStatus(text, cls){
+  const el = $('status');
+  el.className = 'pill ' + (cls || '');
+  el.textContent = text;
+}
+function startTimer(){
+  STATE.t0 = performance.now();
+  clearInterval(STATE.timer);
+  STATE.timer = setInterval(() => {
+    $('timer').textContent = ((performance.now() - STATE.t0)/1000).toFixed(1) + 's';
+  }, 100);
+}
+function stopTimer(){ clearInterval(STATE.timer); }
+
+/* ---------------- 事件处理 ---------------- */
+function handle(ev){
+  switch(ev.type){
+    case 'demo_note': {
+      log('d', ev.message);
+      $('now').textContent = ev.message;
+      break;
+    }
+    case 'run_start': {
+      clearLog();
+      STATE.running = true; STATE.stepDone = 0; STATE.stepTotal = (ev.steps || []).length;
+      setStatus('运行中', 'run'); startTimer(); toggleButtons(true);
+      $('kRows').textContent = '—'; $('kDur').textContent = '—'; $('kQuar').textContent = '—';
+      $('kRules').textContent = '—'; $('kSteps').innerHTML = '0<small>步</small>';
+      Object.keys(NODES).forEach(k => setNode(k, 'pending', '—'));
+      $('now').textContent = 'run_id=' + ev.run_id + ' · 正在创建 SparkSession…';
+      log('t', `run_start run_id=${ev.run_id} job=${ev.job}`);
+      log('d', `sources: ${(ev.sources||[]).join(', ')} → steps: ${(ev.steps||[]).join(' → ')} → output: ${ev.output}`);
+      break;
+    }
+    case 'source_loaded': {
+      const rows = ev.rows === null || ev.rows === undefined ? '未统计' : fmt(ev.rows) + ' 行';
+      setNode(ev.source, 'done', `<b>${rows}</b> <span class="ms">· ${ev.duration_ms}ms</span>`);
+      log('t', `source_loaded ${ev.source}  ${rows}  ${ev.duration_ms}ms`);
+      $('now').textContent = `已读取 ${ev.source}：${rows}（${ev.duration_ms}ms）`;
+      break;
+    }
+    case 'step_start': {
+      setNode(ev.step_id, 'running', '<span class="ms">执行中…</span>');
+      $('now').textContent = `正在执行 step ${STATE.stepDone + 1}/${STATE.stepTotal}：${ev.step_id}（${ev.transformer}）`;
+      log('t', `step_start ${ev.step_id} (${ev.transformer})`);
+      break;
+    }
+    case 'step_completed': {
+      STATE.stepDone += 1;
+      $('kSteps').innerHTML = STATE.stepDone + '<small>步</small>';
+      const rows = ev.rows_out === null || ev.rows_out === undefined ? '未统计' : fmt(ev.rows_out) + ' 行';
+      const mat = ev.materialize_ms ? ` <span class="ms">(count ${ev.materialize_ms}ms)</span>` : '';
+      setNode(ev.step_id, 'done', `<b>${rows}</b> <span class="ms">· ${ev.duration_ms}ms</span>${mat}`);
+      log('s', `step_completed ${ev.step_id}  ${rows}  ${ev.duration_ms}ms${ev.materialize_ms ? '  count=' + ev.materialize_ms + 'ms' : ''}`);
+      break;
+    }
+    case 'quality_checked': {
+      const m = ev.metrics || {};
+      const totalChecks = (m.rules || []).length;
+      const passed = (m.rules || []).filter(r => r.passed).length;
+      $('kQuar').textContent = fmt(m.quarantined_rows || 0) + ' 行';
+      $('kRules').innerHTML = `${passed}<small>/${totalChecks}</small>`;
+      setNode('__quality', m.has_errors ? 'fail' : 'done', `<b>${fmt(m.clean_rows||0)} clean</b> <span class="ms">· ${fmt(m.quarantined_rows||0)} quarantined</span>`);
+      renderRules(m.rules || []);
+      log(m.has_errors ? 'e' : 's', `quality_checked  total=${fmt(m.total_rows)} clean=${fmt(m.clean_rows)} quarantined=${fmt(m.quarantined_rows)}`);
+      $('now').textContent = `质量校验完成：${passed}/${totalChecks} 条规则通过，隔离 ${fmt(m.quarantined_rows||0)} 行`;
+      break;
+    }
+    case 'quarantine_written': {
+      log('w', `quarantine_written ${fmt(ev.rows)} 行 → ${ev.path}`);
+      break;
+    }
+    case 'sink_written': {
+      setNode('__sink', 'done', `<b>${fmt(ev.rows)} 行</b> <span class="ms">· ${ev.duration_ms}ms</span>`);
+      log('s', `sink_written ${ev.path}  mode=${ev.mode}  rows=${fmt(ev.rows)}  ${ev.duration_ms}ms`);
+      break;
+    }
+    case 'run_finished': {
+      STATE.running = false; stopTimer(); toggleButtons(false);
+      setStatus('成功', 'ok');
+      $('kRows').textContent = fmt(ev.output_rows);
+      $('kDur').textContent = (ev.duration_ms/1000).toFixed(1) + 's';
+      $('now').textContent = `完成：输出 ${fmt(ev.output_rows)} 行，总耗时 ${(ev.duration_ms/1000).toFixed(1)}s`;
+      log('s', `run_finished status=success rows=${fmt(ev.output_rows)} duration=${ev.duration_ms}ms`);
+      renderPaths(ev.sink_path);
+      refreshLedger();
+      break;
+    }
+    case 'run_skipped': {
+      STATE.running = false; stopTimer(); toggleButtons(false);
+      setStatus('已跳过（幂等）', 'skip');
+      $('now').textContent = `幂等命中：key 已成功跑过，直接跳过 —— 没有启动 Spark，也没有改 sink`;
+      log('w', `run_skipped key=${ev.key} previous_run_id=${ev.previous_run_id} rows=${fmt(ev.output_rows)}`);
+      refreshLedger();
+      break;
+    }
+    case 'run_failed':
+    case 'demo_failed': {
+      STATE.running = false; stopTimer(); toggleButtons(false);
+      setStatus('失败', 'bad');
+      log('e', `${ev.type}: ${ev.error || ev.message}`);
+      $('now').textContent = '执行失败：' + (ev.error || ev.message);
+      refreshLedger();
+      break;
+    }
+    case 'demo_reset': {
+      resetUI();
+      log('d', '演示数据已重置（data/demo_live 已删除）');
+      break;
+    }
+  }
+}
+
+function renderRules(rules){
+  const host = $('rules');
+  if(!rules.length){ host.innerHTML = '<div style="color:#67798f;font-size:11.5px">该配置没有质量规则</div>'; return; }
+  host.innerHTML = rules.map(r => {
+    const cls = r.passed ? 'ok' : (r.severity === 'error' ? 'err' : 'warn');
+    const txt = r.passed ? '通过' : `违规 ${fmt(r.violation_count)} 行`;
+    return `<div class="rulerow"><span><span style="font-family:var(--mono);color:var(--tx3)">${r.rule_id}</span> · ${r.type} · ${r.severity}</span><span class="st ${cls}">${txt}</span></div>`;
+  }).join('');
+}
+
+function renderPaths(sinkPath){
+  const d = STATE.plan;
+  const rows = [
+    ['sink', sinkPath || d.sink.path],
+    ['quarantine', d.quality.quarantine_path || '—'],
+    ['run 报告', 'data/demo_live/runs/<run_id>.json'],
+    ['血缘', 'data/demo_live/lineage/<run_id>.openlineage.jsonl'],
+    ['原子落盘', d.sink.atomic_write ? '开启（写 __staging__ 后整体替换）' : '关闭'],
+  ];
+  $('paths').innerHTML = rows.map(([k, v]) => `<div class="pathline"><b>${k}</b> · ${v}</div>`).join('');
+}
+
+async function refreshLedger(){
+  try{
+    const data = await (await fetch('/api/ledger')).json();
+    const body = $('ledger');
+    if(!data.entries.length){ body.innerHTML = '<tr><td colspan="4" style="color:#67798f">暂无记录</td></tr>'; return; }
+    body.innerHTML = data.entries.slice(-6).reverse().map(e => {
+      const cls = e.status === 'success' ? 'ok' : (e.status === 'skipped' ? 'sk' : 'bad');
+      return `<tr><td>${e.key}</td><td class="${cls}">${e.status}</td><td>${fmt(e.output_rows)}</td><td>${e.spec_hash || ''}</td></tr>`;
+    }).join('');
+  }catch(err){ /* 忽略 */ }
+}
+
+function toggleButtons(running){
+  $('btnRun').disabled = running;
+  $('btnAgain').disabled = running;
+  $('btnForce').disabled = running;
+  $('btnReset').disabled = running;
+}
+
+function resetUI(){
+  STATE.running = false; stopTimer(); toggleButtons(false);
+  setStatus('待运行', ''); $('timer').textContent = '—';
+  $('kRows').textContent = '—'; $('kDur').textContent = '—'; $('kQuar').textContent = '—';
+  $('kRules').textContent = '—'; $('kSteps').innerHTML = '0<small>步</small>';
+  Object.keys(NODES).forEach(k => setNode(k, 'pending', '—'));
+  $('rules').innerHTML = '<div style="color:#67798f;font-size:11.5px">运行后显示每条规则的违规数</div>';
+  $('paths').innerHTML = '<div style="color:#67798f;font-size:11.5px">运行后显示落盘位置</div>';
+  $('now').textContent = '等待开始 —— 点右上角「运行」，会真实启动一个 PySpark 作业。';
+  clearLog();
+  log('d', '// 等待运行…');
+}
+
+/* ---------------- 触发运行 ---------------- */
+async function trigger(payload){
+  if(STATE.running) return;
+  STATE.running = true; toggleButtons(true); setStatus('启动中…', 'run');
+  const r = await fetch('/api/run', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(payload || {})
+  });
+  if(!r.ok){
+    STATE.running = false; toggleButtons(false);
+    const t = await r.text();
+    log('e', `请求失败：${t}`);
+    setStatus('待运行', '');
+  }
+}
+$('btnRun').onclick = () => trigger({});
+$('btnAgain').onclick = () => trigger({ key: (STATE.plan && STATE.plan.idempotency ? '2026-12-01' : '2026-12-01') });
+$('btnForce').onclick = () => trigger({ key: '2026-12-01', force: true });
+$('btnReset').onclick = async () => {
+  const r = await fetch('/api/reset', {method:'POST'});
+  if(r.ok){ resetUI(); refreshLedger(); }
+  else { log('e', '重置失败：' + await r.text()); }
+};
+
+/* ---------------- SSE ---------------- */
+function connect(){
+  const es = new EventSource('/api/stream');
+  es.onmessage = e => {
+    try{ handle(JSON.parse(e.data)); }catch(err){ console.error(err); }
+  };
+  es.onerror = () => { setStatus(prev => prev, ''); };
+  return es;
+}
+
+loadPlan().then(() => { connect(); });
+</script>
+</body>
+</html>

@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from pyspark.sql import DataFrame, SparkSession
 
@@ -170,9 +170,12 @@ class PipelineEngine:
         runs_dir: str | Path | None = None,
         lineage_dir: str | Path | None = None,
         load_entry_points: bool = False,
+        event_hook: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._spark = spark
         self._owns_spark = False
+        self._event_hook = event_hook
+        self._current_run_id: str | None = None
         self.registry = registry or default_registry()
         if load_entry_points:
             self.registry.load_entry_points()
@@ -216,6 +219,29 @@ class PipelineEngine:
             self._spark.stop()
         self._spark = None
         self._owns_spark = False
+
+    # ------------------------------------------------------------------
+    # Execution events (observability hook)
+    # ------------------------------------------------------------------
+    def _emit(self, event_type: str, **payload: Any) -> None:
+        """Push an execution event to the optional observer hook.
+
+        The hook is a plain callable (queue, websocket, metrics client...).
+        Observer failures are swallowed: monitoring must never break a run.
+        """
+        if self._event_hook is None:
+            return
+        try:
+            self._event_hook(
+                {
+                    "type": event_type,
+                    "ts": _now_iso(),
+                    "run_id": self._current_run_id,
+                    **payload,
+                }
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------
     # IO helpers
@@ -391,6 +417,14 @@ class PipelineEngine:
         plan = self.validate(spec)
         collect_stats = spec.spark.collect_step_stats
         spec_hash = _spec_hash(spec)
+        self._current_run_id = run_id
+        self._emit(
+            "run_start",
+            job=spec.job,
+            sources=list(plan.sources),
+            steps=[step.step.id for step in plan.steps],
+            output=plan.output,
+        )
 
         # 幂等：同一 job + 同一幂等键 + 同一份配置已经成功过，就直接跳过，不启动 Spark、
         # 不碰 sink。这样调度系统的重试语义是"重试同一批次"而不是"再追加一遍数据"。
@@ -412,6 +446,13 @@ class PipelineEngine:
                     previous_run_id=previous.get("run_id"),
                 )
                 self._persist(skipped, spec)
+                self._emit(
+                    "run_skipped",
+                    job=spec.job,
+                    key=spec.idempotency.key,
+                    previous_run_id=previous.get("run_id"),
+                    output_rows=previous.get("output_rows"),
+                )
                 return skipped
 
         source_metrics: list[SourceRunMetric] = []
@@ -470,6 +511,14 @@ class PipelineEngine:
                 if rows is not None:
                     event["rows"] = rows
                 lineage.append(event)
+                self._emit(
+                    "source_loaded",
+                    source=name,
+                    path=source.path,
+                    rows=rows,
+                    duration_ms=duration_ms,
+                    schema=schema,
+                )
 
             for planned in plan.steps:
                 step = planned.step
@@ -480,6 +529,7 @@ class PipelineEngine:
                     else None
                 )
                 ctx = TransformContext(job=spec.job, step_id=step.id, run_id=run_id, spark=spark)
+                self._emit("step_start", step_id=step.id, transformer=step.type, inputs=planned.inputs)
                 t0 = time.perf_counter()
                 try:
                     output_df = planned.transformer.transform(inputs, planned.params, ctx)
@@ -536,6 +586,16 @@ class PipelineEngine:
                 if materialize_ms is not None:
                     step_event["materialize_ms"] = materialize_ms
                 lineage.append(step_event)
+                self._emit(
+                    "step_completed",
+                    step_id=step.id,
+                    transformer=step.type,
+                    inputs=planned.inputs,
+                    rows_out=rows_out,
+                    duration_ms=duration_ms,
+                    materialize_ms=materialize_ms,
+                    schema=schema_out,
+                )
 
             final_df = dataframes[plan.output]
             result.sources = source_metrics
@@ -550,6 +610,7 @@ class PipelineEngine:
                 report = evaluate_quality(final_df, spec.quality)
                 q_duration = int((time.perf_counter() - q_start) * 1000)
                 result.quality = report.to_dict()
+                self._emit("quality_checked", metrics=report.to_dict())
                 lineage.append(
                     {
                         "ts": _now_iso(),
@@ -562,6 +623,11 @@ class PipelineEngine:
                 )
                 if report.quarantine_df is not None and spec.quality.quarantine_path:
                     result.quarantine_path = self._write_quarantine(report.quarantine_df, spec)
+                    self._emit(
+                        "quarantine_written",
+                        path=result.quarantine_path,
+                        rows=report.quarantined_rows,
+                    )
                     lineage.append(
                         {
                             "ts": _now_iso(),
@@ -587,6 +653,14 @@ class PipelineEngine:
             self._write_sink(spark, clean_df, spec.sink)
             sink_duration_ms = int((time.perf_counter() - sink_t0) * 1000)
             result.sink_path = spec.sink.path
+            self._emit(
+                "sink_written",
+                path=spec.sink.path,
+                sink_type=spec.sink.type,
+                mode=spec.sink.mode,
+                rows=result.output_rows,
+                duration_ms=sink_duration_ms,
+            )
             lineage.append(
                 {
                     "ts": _now_iso(),
@@ -606,12 +680,20 @@ class PipelineEngine:
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
             self._persist(result, spec)
             self._append_ledger(spec, result)
+            self._emit(
+                "run_finished",
+                status="success",
+                duration_ms=result.duration_ms,
+                output_rows=result.output_rows,
+                sink_path=result.sink_path,
+            )
             return result
         except DataQualityError as exc:
             result.status = "failed"
             result.error = str(exc)
             if exc.metrics:
                 result.quality = exc.metrics
+            self._emit("run_failed", status="failed", error=result.error)
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
             result.sources = source_metrics
@@ -623,6 +705,7 @@ class PipelineEngine:
         except FrameworkError as exc:
             result.status = "failed"
             result.error = str(exc)
+            self._emit("run_failed", status="failed", error=result.error)
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
             result.sources = source_metrics
@@ -634,6 +717,7 @@ class PipelineEngine:
         except Exception as exc:  # noqa: BLE001
             result.status = "failed"
             result.error = f"{type(exc).__name__}: {exc}"
+            self._emit("run_failed", status="failed", error=result.error)
             result.finished_at = _now_iso()
             result.duration_ms = int((time.perf_counter() - start_time) * 1000)
             result.sources = source_metrics
