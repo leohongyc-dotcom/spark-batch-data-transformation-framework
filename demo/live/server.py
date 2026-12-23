@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import threading
 from contextlib import asynccontextmanager
@@ -26,7 +27,7 @@ CONFIG = ROOT / "configs" / "demo_live.yaml"
 DATA_DIR = ROOT / "data" / "demo_live"
 PAGE = Path(__file__).with_name("page.html")
 HOST = "127.0.0.1"
-PORT = 8777
+PORT = int(os.environ.get("STF_DEMO_PORT", "8777"))
 
 _subscribers: set[asyncio.Queue] = set()
 _loop: asyncio.AbstractEventLoop | None = None
@@ -229,6 +230,24 @@ async def api_stream() -> StreamingResponse:
     )
 
 
+def _pick_port(start: int, tries: int = 20) -> int:
+    """首选端口被系统保留或占用时，顺序往后找一个能绑的。"""
+    import socket
+
+    for port in range(start, start + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((HOST, port))
+            except OSError:
+                continue
+            return port
+    raise SystemExit(f"no free port in {start}-{start + tries}")
+
+
 if __name__ == "__main__":
-    print(f"live demo: http://{HOST}:{PORT}   (Ctrl+C to stop)")
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    port = _pick_port(PORT)
+    if port != PORT:
+        print(f"port {PORT} unavailable, falling back to {port}")
+    print(f"live demo: http://{HOST}:{port}   (Ctrl+C to stop)")
+    uvicorn.run(app, host=HOST, port=port, log_level="warning")

@@ -118,7 +118,8 @@ python -m spark_transform_framework validate configs\bank_txn_summary.yaml
 # 最省事：直接双击项目根目录的「启动演示台.cmd」
 # 或者用 PowerShell 执行（自动设好环境变量、启动服务并打开浏览器）
 .\demo\live\start.ps1
-# 打开 http://127.0.0.1:8777
+# 默认 http://127.0.0.1:8777；该端口被系统保留或占用时会自动顺延到下一个可用端口
+# 想固定端口：先设置 STF_DEMO_PORT，启动脚本会沿用
 ```
 
 页面上的四个动作正好覆盖框架的重跑语义：
@@ -126,8 +127,8 @@ python -m spark_transform_framework validate configs\bank_txn_summary.yaml
 | 动作 | 结果 |
 | --- | --- |
 | 运行一次 | 真实跑 4 个 step，输出 3913 行，写 parquet + 血缘 + 台账 |
-| 同 key 再跑 | 幂等命中，1ms 内 `skipped`，不启动 Spark、不碰 sink、不发 OpenLineage |
-| 强制重跑 | 同 key 但 `strategy=rerun`，复用同一个 SparkSession，约 5-6 秒 |
+| 同 key 再跑 | 幂等命中，毫秒级 `skipped`，不启动 Spark、不碰 sink、不发 OpenLineage |
+| 强制重跑 | 同 key 但 `strategy=rerun`，复用同一个 SparkSession，几秒到十几秒（取决于机器） |
 | 重置演示数据 | 删掉 `data/demo_live/`（仅演示目录），回到空台账 |
 
 演示流水线配置见 [`configs/demo_live.yaml`](configs/demo_live.yaml)，产物与台账落在 `data/demo_live/`（已 gitignore）。
