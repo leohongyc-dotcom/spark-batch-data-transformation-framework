@@ -162,7 +162,7 @@ mask_phone = "my_package.transformers:MaskPhoneTransformer"
 - 若配置了 `runs_dir`，写 `runs/<run_id>.json`。
 - 若配置了 `lineage_dir`，写 `lineage/<run_id>.jsonl`，事件包括 `source_loaded`、`step_completed`、`quality_checked`、`quarantine_written`、`sink_written`。
 - `spark.collect_step_stats: true` 时，引擎会在每个 source 读取后和每个 transform 步骤后额外 count + 记录 schema，并 cache 中间结果以得到 `input_rows` / `rows_out` / `dropped_rows` / `materialize_ms`；默认关闭以避免生产任务的多余 action 开销。
-- `stf export-story` 会临时开启逐步骤统计，结合 `profile.py` 的数据画像（空值率、近似 distinct、数值分位数/直方图、低中基数 Top 值、样例行）和 `story.py` 的步骤追踪，生成供作品集前端渲染的 `spark-story.json`（可附带 `benchmark.json` 与隔离区演练结果）。
+- `stf export-story` 会临时开启逐步骤统计，结合 `profile.py` 的数据画像（空值率、近似 distinct、数值分位数/直方图、低中基数 Top 值、样例行）和 `story.py` 的步骤追踪，生成供前端渲染的 `spark-story.json`（可附带 `benchmark.json` 与隔离区演练结果）。
 
 这些事件结构简单，后续可以替换为 OpenLineage / DataHub 等标准事件，或者落到数据库。
 
@@ -203,7 +203,7 @@ mask_phone = "my_package.transformers:MaskPhoneTransformer"
 
 ## 10. 已知限制
 
-- 不支持流处理（JD 明确聚焦 batch，这是有意取舍）。
+- 不支持流处理：框架有意聚焦 batch，不实现 Structured Streaming。
 - 没有完整的元数据 catalog / SQL parser；配置是可信作者直接维护的 YAML/JSON。
 - 幂等写入依赖 Spark 的 `overwrite` / `overwrite_partitions`；Delta/Iceberg MERGE 可作为后续扩展。
 - REST API 使用内存字典保存最近 runs；生产可换数据库。

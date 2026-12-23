@@ -98,7 +98,7 @@ pytest -q
 # 5. 启动本地 REST API（默认只监听 127.0.0.1:8000）
 stf serve --host 127.0.0.1 --port 8000
 
-# 6. 导出数据故事快照（供作品集数据实验台加载）
+# 6. 导出数据故事快照（供前端可视化渲染）
 stf export-story configs\bank_txn_summary.yaml --output spark-story.json `
   --benchmark benchmark\results\benchmark.json --samples 3 --top-values 8
 ```
