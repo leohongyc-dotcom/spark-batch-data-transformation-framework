@@ -1,4 +1,4 @@
-# 启动实时运行演示台（Windows / PowerShell）
+﻿# 启动实时运行演示台（Windows / PowerShell）
 # 用法：右键本文件 →「使用 PowerShell 运行」，或在终端执行 .\demo\live\start.ps1
 
 $ErrorActionPreference = 'Stop'
